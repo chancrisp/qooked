@@ -1,0 +1,19 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Marks which blocks of 8 x 8 x 8 cells hold anything, so that rays jump over clear air.
+#include "common.glsl"
+#include "air_data.glsl"
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(push_constant, scalar) uniform PushBlock { AirRef air; uint dst; } pc;
+void main() {
+  ivec3 b = ivec3(gl_GlobalInvocationID);
+  if (any(greaterThanEqual(b, ivec3(pc.air.dim / 8u)))) return;
+  float most = 0.0;
+  // Reads in the corner of eight cells give the mean of all eight; one cell around the block counts, because rays blend cells.
+  for (int i = 0; i < 125 && most < 0.004; i++) {
+    vec3 at = vec3(b) * 8.0 + vec3(i % 5, (i / 5) % 5, i / 25) * 2.0;
+    vec4 f = textureLod(S3D(pc.air.fld, LINEAR_CLAMP), at / vec3(pc.air.dim), 0.0);
+    most = max(most, f.x + f.y + f.z + f.w);
+  }
+  imageStore(img3d[pc.dst], b, vec4(most >= 0.004 ? 1.0 : 0.0));
+}

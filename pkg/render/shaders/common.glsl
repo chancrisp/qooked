@@ -211,6 +211,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Fra
   vec2 shift;              // where the middle of the view lies, -1..1: not 0 when a status bar takes a part of the window
   vec2 prev_shift;
   uint64_t spare[2];       // [0] how opaque water and slime are, two times 16 bits; [1] the sky
+  uint64_t air;            // smoke and fire around the eye (air.glsl), 0 while the air is clear
 
   mat4 view_proj;          // world to clip space, with this frame's jitter. Reversed depth: 1 near, 0 far away
   mat4 prev_view_proj;     // the last frame's, without jitter

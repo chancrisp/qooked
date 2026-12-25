@@ -14,6 +14,8 @@ PUSH(uint solid; uint light; uint body; uint place; float water_alpha; float sli
 #include "sky.glsl"
 #include "fog.glsl"
 #include "water.glsl"
+#include "air_data.glsl"
+#include "air.glsl"
 
 bool has_rays() { return (F.flags & FRAME_RAYS) != 0; }
 // The solid picture at a place without jitter.
@@ -358,6 +360,10 @@ void main() {
         Seen m = look_mirror(s.p, s.ng, shine.to, r.light);
         vec3 left = exp(-shine.absorb * m.t);
         image = m.color * left + shine.milk * (1.0 - left);
+        if ((F.flags & FRAME_UNDERWATER) == 0) {
+          vec4 smoke = air_along(s.p, shine.to, m.hit ? m.t : 1e4, fract(52.9829189 * fract(dot(vec2(px) + 5.588238 * float(F.frame & 63u), vec2(0.06711056, 0.00583715)))));
+          image = image * smoke.a + smoke.rgb;
+        }
       }
       c.rgb = mix(c.rgb, image, shine.mirror);
     }

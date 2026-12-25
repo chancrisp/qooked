@@ -1,0 +1,98 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Light on smoke, one cell for every eight of the air. As in fog_light.comp: all lamps are added up exactly, and one of them, picked by its
+// share, is asked with a ray whether it gets here; smoke on the way takes some of it. The shares are gathered over time.
+#include "common.glsl"
+#include "air_data.glsl"
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+PUSH(uint dst; uint share_new; uint share_old; uint fresh;)
+#include "view.glsl"
+#include "lights.glsl"
+#include "material.glsl"
+#include "rays.glsl"
+#include "air.glsl"
+
+float thick_at(vec3 p) {
+  vec3 u = air_uvw(p);
+  if (!air_in(u)) return 0.0;
+  vec4 f = textureLod(S3D(AIR.fld, LINEAR_CLAMP), u, 0.0);
+  return dot(f.xyw, vec3(0.060, 0.030, 0.045)) + 0.02 * f.z;
+}
+// What smoke leaves of light that comes from `dir`: steps that grow.
+float through(vec3 p, vec3 dir, float far) {
+  float sum = 0.0, t = AIR.cell * 1.2, w = AIR.cell * 1.6;
+  for (int i = 0; i < 6 && t < far; i++) { sum += thick_at(p + dir * t) * w; t += w; w *= 1.45; }
+  return exp(-sum);
+}
+void main() {
+  ivec3 c = ivec3(gl_GlobalInvocationID), dim = ivec3(AIR.dim) / 2;
+  if (any(greaterThanEqual(c, dim))) return;
+  vec3 p = AIR.org + (vec3(c) + 0.5) * 2.0 * AIR.cell;
+  // Only where there is something, or soon will be.
+  float some = thick_at(p);
+  for (int i = 0; i < 6 && some < 1e-4; i++) some = max(some, thick_at(p + vec3(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0, i == 4 ? 1 : i == 5 ? -1 : 0) * 2.5 * AIR.cell));
+  if (some < 1e-4) {
+    imageStore(img3d[pc.dst], c, vec4(0));
+    imageStore(img3d[pc.share_new], c, vec4(0));
+    return;
+  }
+  rnd_seed(uvec2(c.xy) + uint(c.z) * uvec2(977u, 491u), F.frame, 31u);
+  vec3 sum = vec3(0), org = vec3(0), L;
+  float weight = 0.0, d, radius = 0.0;
+  bool sun = false;
+  uvec2 list = light_list(p, vec3(0));
+  uint moving = F.num_lights - F.map_lights, n = min(list.y, 96u) + moving;
+  for (uint i = 0u; i < n; i++) {
+    Light l = F.lights.at[i < moving ? F.map_lights + i : F.light_items.at[list.x + i - moving]];
+    if (l.kind == LIGHT_SUN) continue;
+    vec3 e = light_arrives(l, p, L, d);
+    // A lamp inside of the cloud is spread over it, and the flash of the own gun does not turn its smoke into a white sheet.
+    e *= d * d / (d * d + 700.0);
+    e *= min(1.0, (l.kind == LIGHT_OWN ? 1.2 : 5.0) / max(max3(e), 1e-4));
+    float w = luminance(e);
+    if (w <= 0.0) continue;
+    sum += e; weight += w;
+    if (rnd() * weight < w) { org = l.org; radius = l.radius; }
+  }
+  if (F.sun != NONE) {
+    Light l = F.lights.at[F.sun];
+    float w = luminance(l.color);
+    sum += l.color; weight += w;
+    if (rnd() * weight < w) { org = l.org; sun = true; }
+  }
+  vec4 old = vec4(0);
+  ivec3 o = c + (pc.fresh != 0u ? ivec3(0) : AIR.shift / 2);
+  if (pc.fresh != 1u && all(greaterThanEqual(o, ivec3(0))) && all(lessThan(o, dim))) old = texelFetch(tex3d[nonuniformEXT(pc.share_old)], o, 0);
+  float count = old.w * 32.0;
+  vec3 now = vec3(1, 1, 0);
+  vec3 q = p + (vec3(rnd2(), rnd()) - 0.5) * 2.0 * AIR.cell;
+  bool rays = (F.flags & FRAME_RAYS) != 0 && F.tlas != 0;
+  if (weight > 1e-5) {
+    vec3 to = sun ? org : org - q;
+    float len = sun ? 1e4 : length(to);
+    vec3 dir = to / (sun ? 1.0 : max(len, 1e-3));
+    now.x = through(q, dir, len);
+    if (!rays) now.x *= 0.5;
+    else if (sun) { Hit h = trace(q, dir, 0.0, 1e5, MASK_SHADOW | MASK_SKY); if (h.hit && h.part != PART_SKY) now.x = 0.0; }
+    else if (len > radius + 1.0 && occluded(q, dir, 0.0, len - radius, MASK_SHADOW)) now.x = 0.0;
+  }
+  // The rest comes from all sides: what the smoke above and beside leaves of it, and how much sky there is.
+  float a = 2.0 * PI * rnd(), z = 0.25 + 0.75 * rnd(), r = sqrt(max(0.0, 1.0 - z * z));
+  vec3 up = vec3(r * cos(a), r * sin(a), z);
+  now.y = through(q, up, 200.0);
+  if (rays && max3(F.sky_average) > 0.0) { Hit h = trace(q, up, 0.0, 1e5, MASK_SHADOW | MASK_SKY); now.z = !h.hit || h.part == PART_SKY ? now.y : 0.0; }
+  vec3 k = 1.0 / min(vec3(count + 1.0), vec3(10.0, 16.0, 24.0));
+  vec4 share = vec4(count < 0.5 ? now : mix(old.xyz, now, k), min(count + 1.0, 32.0) / 32.0);
+  imageStore(img3d[pc.share_new], c, sane(share));
+
+  vec3 light = sum * 0.25 * share.x + light_rest(p, vec3(0)) * (0.25 + 0.75 * share.y) + F.sky_average * share.z * 0.6;
+  // Fire lights the smoke around it.
+  for (int i = 0; i < 14; i++) {
+    vec3 way = i < 6 ? vec3(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0, i == 4 ? 1 : i == 5 ? -1 : 0) * 2.2 * AIR.cell
+                     : (vec3((i - 6) & 1, ((i - 6) >> 1) & 1, (i - 6) >> 2) * 2.0 - 1.0) * 3.2 * AIR.cell;
+    vec3 u = air_uvw(p + way);
+    float hot = air_in(u) ? textureLod(S3D(AIR.fld, LINEAR_CLAMP), u, 0.0).z : 0.0;
+    light += air_heat(hot * 0.95) * vec3(1.0, 0.75, 0.5) * (i < 6 ? 0.20 : 0.08);
+  }
+  imageStore(img3d[pc.dst], c, min(sane(vec4(light, 1.0)), vec4(200.0)));
+}

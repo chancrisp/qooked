@@ -67,6 +67,7 @@ priv fn page_rows(page: Page) -> Vec<Row> {
             switch_row("Eye adaptation", .RAutoexposure, "Eyes get used to dark and bright rooms.")
             slider("Exposure", .RExposure, 0.25, 4.0, 0.25, 2, "How much light the camera takes in.")
             slider("Particles", .RParticleScale, 0.5, 3.0, 0.5, 1, "How many sparks, how much smoke and blood.")
+            switch_row("Smoke and fire", .RSmoke, "Smoke fills rooms, drifts with the wind and catches the light.")
             switch_row("Lasting blood", .RGore, "Blood, burns and bullet holes stay, and pools grow under the dead.")
             choice("Water", .RWateralpha, ["1", "0.2", "0.4", "0.6", "0.8", "0.99"], ["as the map says", "20 %", "40 %", "60 %", "80 %", "opaque"]
                 "How much the surface hides of what lies below.")
@@ -116,7 +117,7 @@ priv fn page_rows(page: Page) -> Vec<Row> {
     }
 }
 
-const CARNAGE: [q.Cv; 5] = [q.Cv.RGore, .VShake, .ClKillfreeze, .JoyRumble, .SawCut]
+const CARNAGE: [q.Cv; 6] = [q.Cv.RGore, .VShake, .ClKillfreeze, .JoyRumble, .SawCut, .RSmoke]
 
 /// Window sizes to choose from, besides the one that is set.
 const SIZES: [[i32; 2]; 16] = [

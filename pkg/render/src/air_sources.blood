@@ -1,0 +1,148 @@
+// Who puts smoke, fire and wind into the air (air.blood), and the burning pieces that explosions throw.
+namespace render
+
+/// A burning piece of something. It flies, jumps off walls and trails smoke.
+@derive(Copy)
+pub struct FxShard { pub pos: q.Vec3, pub vel: q.Vec3, pub born: f64, pub lasts: f32, pub size: f32, pub seed: u32, pub hits: u32 = 0 }
+
+/// So long an explosion breathes out.
+priv const BOOM_BREATH: f32 = 0.11
+priv const SHARDS: u64 = 160
+
+/// Is this place in the block of air, so that the smoke of what happens there can be real?
+pub fn Effects.airy(e: Effects, p: q.Vec3) -> bool {
+    if !e.smoky { return false }
+    let u: q.Vec3 = p.sub(e.air_org)
+    u.x > 60.0 && u.y > 60.0 && u.z > 30.0 && u.x < e.air_size.x - 60.0 && u.y < e.air_size.y - 60.0 && u.z < e.air_size.z - 30.0
+}
+/// The same, but not under water: nothing smokes there.
+fn Effects.smokes(e: Effects, models: model.Models, sc: q.Scene, p: q.Vec3) -> bool {
+    if !e.airy(p) { return false }
+    let .Some(world) = sc.world else { return true }
+    let .Some(at) = models.bsp_of(world) else { return true }
+    let b: view model.Bsp = models.bsps[at]
+    if b.nodes.is_empty() { return true }
+    let c: i32 = b.leafs[b.leaf_at(p)].contents
+    c > q.CONTENTS_WATER || c < q.CONTENTS_LAVA
+}
+fn Effects.puff(mut e: Effects, s: AirSource) { if e.smoky && e.dt > 0.0 && e.puffs.len() < 200 { e.puffs.push(s) } }
+
+/// The part of the last frame that lay between `from` and `to` of something `age` seconds old, 0..1 of that time.
+fn share_of(age: f32, dt: f32, from: f32, to: f32) -> f32 { std.f32.max(std.f32.min(age, to) - std.f32.max(age - dt, from), 0.0) / (to - from) }
+
+/// Fire and soot that push everything away, then nothing more: the rest is up to the air.
+fn Effects.boom_air(mut e: Effects, b: FxBoom, age: f32) {
+    let k: f32 = share_of(age, e.dt, 0.0, BOOM_BREATH)
+    if k <= 0.0 { return }
+    // Two uneven balls: no explosion is round.
+    let off: q.Vec3 = q.v3(fx_both(b.seed, 11), fx_both(b.seed, 12), 0.6 * fx_rnd(b.seed, 13)).scale(15.0)
+    e.puff(AirSource { a: b.org, b: b.org.add(off), radius: 27.0, add: [1.5 * k, 0.0, 2.0 * k, 0.0], swell: 20.0, seed: b.seed })
+    e.puff(AirSource { a: b.org, b: b.org, radius: 88.0, add: [0.0, 0.05 * k, 0.0, 0.0], whirl: 1.1 * k, seed: fx_mix(b.seed, 14) })
+}
+
+fn Effects.throw_shards(mut e: Effects, b: FxBoom) {
+    for i in 0u32..11 {
+        if e.shards.len() >= SHARDS { return }
+        let s: u32 = fx_mix(b.seed, 200 + i)
+        let way: q.Vec3 = q.v3(fx_both(s, 1), fx_both(s, 2), fx_both(s, 3) + 0.45)
+        if way.length() < 0.1 { continue }
+        let fast: f32 = 170.0 + 330.0 * fx_rnd(s, 4)
+        e.shards.push(FxShard { pos: b.org.ma(4.0, way.unit()), vel: way.unit().scale(fast), born: b.born, lasts: 0.55 + 0.95 * fx_rnd(s, 5), size: 0.5 + 0.9 * fx_rnd(s, 6) * fx_rnd(s, 7), seed: s })
+    }
+}
+
+/// Moves the burning pieces, shows them, and lets them smoke.
+pub fn Effects.add_shards(mut e: Effects, models: model.Models, sc: q.Scene) {
+    let bsp: Option<u32> = if sc.world is .Some(w) { models.bsp_of(w) } else { .None }
+    let live: u64 = 0
+    for i in 0..e.shards.len() {
+        let p: FxShard = e.shards[i]
+        let age: f32 = (sc.time - p.born).to_f32()
+        if age >= p.lasts || age < 0.0 { continue }
+        let from: q.Vec3 = p.pos
+        let fade: f32 = 1.0 - age / p.lasts
+        if e.dt > 0.0 && p.hits < 4 {
+            p.vel = p.vel.scale(1.0 - std.f32.min(0.7 * e.dt, 1.0))
+            p.vel.z -= 620.0 * e.dt
+            p.pos = p.pos.ma(e.dt, p.vel)
+            if bsp is .Some(at) {
+                if models.bsps[at].touch(0, from, p.pos) is .Some(t) {
+                    p.hits += 1
+                    p.pos = t.at.ma(0.5, t.normal)
+                    p.vel = p.vel.ma(-1.5 * p.vel.dot(t.normal), t.normal).scale(0.5)
+                    if p.vel.length() < 25.0 { p.hits = 4 }
+                }
+            }
+        }
+        let k: f32 = fade * std.f32.min(p.pos.sub(from).length() / 7.0, 1.0)
+        e.puff(AirSource { a: from, b: p.pos, radius: 6.5, add: [1.3 * k, 0.1 * k, 0.7 * k * fade, 0.0], vel: p.vel.scale(0.08), drag: 0.3, seed: p.seed })
+        e.items.push(FxItem { pos: p.pos, dir: p.vel, size: p.size, life: fade, glow: 22.0 * fade, color: q.v3(1.0, 0.62, 0.30), kind: FX_SAW_SPARK, seed: p.seed })
+        e.shards[live] = p
+        live += 1
+    }
+    e.shards.truncate(live)
+}
+
+/// What moves drags the air along: rockets and grenades with smoke, others only with wind.
+fn Effects.stir_air(mut e: Effects, d: q.DrawEnt, a: model.Alias) {
+    if !e.smoky || d.id == 0 { return }
+    e.are.insert(d.id, d.org)
+    let .Some(was) = e.was.lookup(d.id) else { return }
+    let way: q.Vec3 = d.org.sub(was)
+    let far: f32 = way.length()
+    if e.dt <= 0.0 || far < 0.3 || far > 160.0 || d.jumped { return }
+    let v: q.Vec3 = way.scale(1.0 / e.dt)
+    if a.flags & model.MF_ROCKET != 0 {
+        let k: f32 = std.f32.min(far / 14.0, 1.0)
+        e.puff(AirSource { a: was, b: d.org, radius: 8.5, add: [1.1 * k, 1.5 * k, 0.75 * k, 0.0], vel: v.scale(-0.06), drag: 0.5, seed: fx_mix(d.id, e.saw.count) })
+    } else if a.flags & model.MF_GRENADE != 0 {
+        e.puff(AirSource { a: was, b: d.org, radius: 6.5, add: [0.20, 0.75, 0.0, 0.0], vel: v.scale(0.10), drag: 0.25, seed: d.id })
+    } else if v.length() > 60.0 {
+        let big: f32 = std.f32.clamp(a.radius * 0.55, 5.0, 40.0)
+        e.puff(AirSource { a: was, b: d.org, radius: big, vel: v.scale(0.75), drag: 0.35 })
+    }
+}
+
+/// Whoever walks through smoke parts it.
+fn Effects.stir_eye(mut e: Effects, sc: q.Scene) {
+    let was: q.Vec3 = e.eye_was
+    let feet: q.Vec3 = q.v3(0.0, 0.0, -40.0)
+    e.eye_was = sc.view.org
+    let way: q.Vec3 = sc.view.org.sub(was)
+    if e.dt <= 0.0 || way.length() < 0.5 || way.length() > 60.0 { return }
+    e.puff(AirSource { a: sc.view.org.add(feet), b: sc.view.org, radius: 19.0, vel: way.scale(0.8 / e.dt), drag: 0.35 })
+}
+
+/// Bullets and nails knock dust off a wall. `n` particles say how hard.
+fn Effects.hit_dust(mut e: Effects, at: q.Vec3, n: f32, seed: u32) {
+    let k: f32 = std.f32.min(0.22 + n * 0.020, 0.75)
+    e.puff(AirSource { a: at, b: at.add(fx_ball(seed, 31).scale(4.0)), radius: 4.5 + 5.0 * k, push: 55.0, add: [0.06, k, 0.0, 0.0], seed })
+}
+
+/// Blood that is too fine to fall.
+fn Effects.blood_mist(mut e: Effects, at: q.Vec3, vel: q.Vec3, much: f32, wide: f32, seed: u32) {
+    e.puff(AirSource { a: at, b: at.ma(0.04, vel), radius: wide, push: 25.0, add: [0.0, 0.0, 0.0, much], vel, drag: 0.5, seed })
+}
+
+/// Where lightning ends, the wall burns.
+fn Effects.bolt_smoke(mut e: Effects, end: q.Vec3, way: q.Vec3, seed: u32) {
+    let k: f32 = e.dt
+    e.puff(AirSource { a: end.ma(-3.0, way), b: end.ma(-9.0, way), radius: 6.5, push: 40.0, add: [3.2 * k, 5.0 * k, 1.6 * k, 0.0], vel: way.scale(-60.0), drag: 0.2, seed })
+}
+
+/// What a chainsaw does to the air: the breath of its engine, and what comes off the thing it cuts.
+fn Effects.saw_air(mut e: Effects, s: q.Saw) {
+    if s.wet || e.dt <= 0.0 { return }
+    let seed: u32 = fx_mix(s.id, e.saw.count)
+    if s.rev > 0.35 {
+        let way: q.Vec3 = s.up.scale(0.8).ma(-0.6, s.ahead).scale(55.0).add(s.speed)
+        e.puff(AirSource { a: s.pipe(0), b: s.pipe(1), radius: 4.5, add: [(0.4 + 1.6 * s.load) * s.rev * e.dt, s.rev * e.dt * 0.9, 0.0, 0.0], vel: way, drag: 0.3, seed })
+    }
+    if !s.bites || s.load < 0.05 { return }
+    let k: f32 = e.dt * s.load
+    match s.stuff {
+        .Flesh => { e.blood_mist(s.at, s.up.scale(70.0), 7.0 * k, 7.0, seed) }
+        .Metal => { e.puff(AirSource { a: s.at, b: s.at.ma(5.0, s.normal), radius: 5.0, add: [2.5 * k, 1.5 * k, 0.5 * k, 0.0], vel: s.normal.scale(50.0), drag: 0.2, seed }) }
+        _ => { e.puff(AirSource { a: s.at, b: s.at.ma(6.0, s.normal), radius: 6.5, add: [0.3 * k, 8.0 * k, 0.0, 0.0], vel: s.normal.scale(50.0).ma(-40.0, s.up), drag: 0.2, seed }) }
+    }
+}

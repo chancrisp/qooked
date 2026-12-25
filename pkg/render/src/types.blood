@@ -183,6 +183,8 @@ pub struct FrameData {
     pub prev_shift: [f32; 2] = [0.0; 2]
     /// 0: how opaque water and slime are, two times 16 bits (Compose.liquids). 1: the sky.
     pub spare: [u64; 2] = [0; 2]
+    /// Smoke and fire around the eye (air.blood), 0 while the air is clear.
+    pub air: u64 = 0
 
     pub view_proj: [f32; 16] = [0.0; 16]
     pub prev_view_proj: [f32; 16] = [0.0; 16]

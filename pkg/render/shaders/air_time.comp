@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Smoke over time: this frame's look through it, which is grainy, blended with the last ones, moved along with the camera and the flow.
+#include "common.glsl"
+#include "air_data.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+PUSH(uint src; uint src_z; uint old; uint dst; uvec2 size; uint cut;)
+#include "view.glsl"
+#include "lights.glsl"
+#include "air.glsl"
+void main() {
+  ivec2 px = ivec2(gl_GlobalInvocationID.xy), top = ivec2(pc.size) - 1;
+  if (any(greaterThan(px, top))) return;
+  vec4 c = FETCH(pc.src, px), lo = c, hi = c, mean = vec4(0);
+  float z = 0.0, w = 0.0, warm = 0.0;
+  for (int i = 0; i < 9; i++) {
+    ivec2 q = clamp(px + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), top);
+    vec4 s = FETCH(pc.src, q);
+    lo = min(lo, s); hi = max(hi, s); mean += s / 9.0;
+    float h = 1.0 - s.a;
+    vec4 at = FETCH(pc.src_z, q);
+    z += at.r * h; warm += at.b * h; w += h;
+  }
+  if (w > 1e-3 && pc.cut == 0u) {
+    vec3 p = F.eye + view_ray((vec2(px) + 0.5) / vec2(pc.size)) * (z / w);
+    vec3 u = air_uvw(p);
+    if (air_in(u)) p -= textureLod(S3D(AIR.vel, LINEAR_CLAMP), u, 0.0).xyz * F.dt;
+    vec3 was = prev_project(p);
+    if (was.z > 0.0 && all(greaterThan(was.xy, vec2(0))) && all(lessThan(was.xy, vec2(1)))) {
+      vec4 h = textureLod(S2D(pc.old, LINEAR_CLAMP), was.xy, 0.0);
+      // What lies outside of what is seen around here now is old news.
+      h = clamp(h, mix(mean, lo, 0.8), mix(mean, hi, 0.8));
+      // Fire changes faster than smoke.
+      c = mix(h, c, mix(0.14, 0.40, clamp(warm / w, 0.0, 1.0)));
+    }
+  }
+  imageStore(img2d[pc.dst], px, sane(c));
+}

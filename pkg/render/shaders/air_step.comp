@@ -1,0 +1,127 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// One step of the air: everything moves with the flow, cools and thins out; hot air rises; new smoke and fire come in.
+#include "common.glsl"
+#include "air_data.glsl"
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(push_constant, scalar) uniform PushBlock { AirRef air; uint vel_old; uint fld_old; uint vel_new; uint fld_new; uint fresh; uint curl; } pc;
+#define A pc.air
+float wall(vec3 at) { return textureLod(S3D(A.wall, LINEAR_CLAMP), at / vec3(A.dim), 0.0).r; }
+float wall_at(ivec3 c) { return texelFetch(tex3d[A.wall], clamp(c, ivec3(0), ivec3(A.dim) - 1), 0).r; }
+// `at` in cells of this step's block; the old images lie where the block was.
+vec4 old(uint img, vec3 at) {
+  vec3 u = (at + vec3(A.shift)) / vec3(A.dim);
+  if (pc.fresh != 0u || any(lessThan(u, vec3(0))) || any(greaterThan(u, vec3(1)))) return vec4(0);
+  return textureLod(S3D(img, LINEAR_CLAMP), u, 0.0);
+}
+shared uint near_[AIR_SOURCES];
+shared uint count_;
+uint pcg_(uint v) { uint s = v * 747796405u + 2891336453u, w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
+
+void main() {
+  // Which sources reach this group of cells?
+  uint me = gl_LocalInvocationIndex;
+  if (me == 0u) count_ = 0u;
+  memoryBarrierShared(); barrier();
+  vec3 mid = A.org + (vec3(gl_WorkGroupID) * 4.0 + 2.0) * A.cell;
+  for (uint i = me; i < min(A.sources, uint(AIR_SOURCES)); i += 64u) {
+    AirSource s = A.source[i];
+    vec3 ab = s.b - s.a;
+    float t = clamp(dot(mid - s.a, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
+    if (distance(mid, s.a + ab * t) < s.radius * 2.6 + 3.5 * A.cell) near_[atomicAdd(count_, 1u)] = i;
+  }
+  memoryBarrierShared(); barrier();
+
+  ivec3 c = ivec3(gl_GlobalInvocationID);
+  if (any(greaterThanEqual(c, ivec3(A.dim)))) return;
+  if (wall_at(c) > 0.5) { imageStore(img3d[pc.vel_new], c, vec4(0)); imageStore(img3d[pc.fld_new], c, vec4(0)); return; }
+  vec3 at = vec3(c) + 0.5, p = A.org + at * A.cell;
+
+  // Where did this air come from? Half a step back, then the whole one with the speed found there; never through a wall.
+  float k = A.dt / A.cell;
+  vec3 d = old(pc.vel_old, at).xyz * k;
+  d *= min(1.0, 10.0 / max(length(d), 1e-3));
+  d = old(pc.vel_old, at - 0.5 * d).xyz * k;
+  float len = length(d);
+  d *= min(1.0, 10.0 / max(len, 1e-3));
+  int n = clamp(int(ceil(len)), 1, 6);
+  for (int i = 1; i <= n; i++)
+    if (wall_at(ivec3(floor(at - d * (float(i) / float(n))))) > 0.5) { d *= float(i - 1) / float(n); break; }
+  vec3 from = at - d;
+  float open = max(1.0 - wall(from), 0.25);
+  vec4 v = old(pc.vel_old, from) / open, f = old(pc.fld_old, from) / open;
+  v.w = 0.0;
+  // Reading between cells blurs a little in every step. A part of that is given back, never more than what lies around.
+  if (len > 0.02 && max(max3(f.xyz), f.w) > 0.003) {
+    vec4 lo = f, hi = f, mean = vec4(0);
+    for (int i = 0; i < 6; i++) {
+      vec3 o = vec3(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0, i == 4 ? 1 : i == 5 ? -1 : 0);
+      vec4 s = old(pc.fld_old, from + o) / max(1.0 - wall(from + o), 0.25);
+      lo = min(lo, s); hi = max(hi, s); mean += s / 6.0;
+    }
+    f = clamp(f + (f - mean) * 0.42 * min(len * 3.0, 1.0), lo, hi);
+  }
+
+  // Hot air rises, soot is a little heavier than air, and nothing flows straight.
+  float dt = A.dt, much = f.x + f.y + f.w;
+  v.z += dt * (390.0 * f.z - 9.0 * f.x - 22.0 * f.y - 40.0 * f.w);
+  // Swirls that the cells would blur away are kept alive (Fedkiw, Stam and Jensen 2001).
+  if (pc.fresh == 0u && much + f.z > 0.01) {
+    ivec3 o = c + A.shift, top = ivec3(A.dim) - 1;
+    vec3 g;
+    for (int i = 0; i < 3; i++) {
+      ivec3 e = ivec3(i == 0, i == 1, i == 2);
+      g[i] = texelFetch(tex3d[pc.curl], clamp(o + e, ivec3(0), top), 0).w - texelFetch(tex3d[pc.curl], clamp(o - e, ivec3(0), top), 0).w;
+    }
+    vec3 w = texelFetch(tex3d[pc.curl], clamp(o, ivec3(0), top), 0).xyz;
+    float gl = length(g);
+    if (gl > 1e-3) v.xyz += dt * 7.5 * cross(g / gl, w) * min(1.0, 1.5 * (much + f.z));
+  }
+  if (much + f.z > 0.01) {
+    vec4 n0 = textureLod(S3D(A.noise, LINEAR_REPEAT), p * 0.006 + vec3(0.0, 0.0, -A.time * 0.11), 0.0);
+    vec4 n1 = textureLod(S3D(A.noise, LINEAR_REPEAT), p * 0.015 + vec3(0.31, A.time * 0.13, 0.7), 0.0);
+    v.xyz += dt * ((n0.rab - vec3(0.5, 0.5, 0.45)) * 260.0 + (n1.arb - vec3(0.5, 0.5, 0.45)) * 420.0) * (0.30 * min(much, 1.0) + 2.0 * min(f.z, 1.0));
+  }
+  v.xyz *= exp(-dt * 1.1);
+
+  // Fire burns out and leaves soot. Dust settles, blood falls.
+  float cooled = f.z * (1.0 - exp(-dt * 2.1)) + dt * 0.10;
+  cooled = min(cooled, f.z);
+  f.z -= cooled;
+  f.x += cooled * 0.55;
+  f *= exp(-dt * vec4(0.42, 0.55, 0.0, 1.1));
+  f = max(f - dt * vec4(0.035, 0.030, 0.0, 0.05), vec4(0));
+
+  for (uint j = 0u; j < count_; j++) {
+    AirSource s = A.source[near_[j]];
+    vec3 ab = s.b - s.a;
+    float t = clamp(dot(p - s.a, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
+    vec3 q = s.a + ab * t, to = p - q;
+    float r = length(to);
+    vec4 lump = textureLod(S3D(A.noise, LINEAR_REPEAT), p * (0.30 / max(s.radius, 8.0)) + vec3(s.seed & 1023u, (s.seed >> 10) & 1023u, s.seed >> 20) / 1024.0, 0.0);
+    float x = r / (s.radius * (0.62 + 0.76 * lump.g));
+    if (x > 2.2) continue;
+    // Nothing gets through a wall.
+    bool shut = false;
+    int m = clamp(int(r / A.cell), 0, 7);
+    for (int i = 1; i <= m && !shut; i++) shut = wall_at(ivec3(floor((p - to * (float(i) / float(m + 1)) - A.org) / A.cell))) > 0.5;
+    if (shut) continue;
+    float g = exp(-1.6 * x * x);
+    f += s.add * g;
+    v.xyz = mix(v.xyz, s.vel, clamp(s.drag * g, 0.0, 1.0));
+    v.xyz += to / max(r, 1.0) * (s.push * g * min(x * 2.0, 1.0));
+    v.w += s.swell * g;
+    if (s.whirl > 0.0) {
+      float side = 0.0;
+      for (int i = 0; i < 6; i++) side = max(side, wall_at(c + ivec3(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0, i == 4 ? 1 : i == 5 ? -1 : 0)));
+      f.y += s.whirl * side * exp(-0.5 * x * x) * smoothstep(0.25, 0.75, lump.r);
+    }
+  }
+  f = min(f, vec4(3.0, 3.0, 1.6, 2.0));
+  v.xyz = clamp(v.xyz, vec3(-1600.0), vec3(1600.0));
+  // The block has no walls of its own: what reaches its edge is gone.
+  vec3 edge = min(at, vec3(A.dim) - at) / 6.0;
+  f *= clamp(min3(edge), 0.0, 1.0);
+  imageStore(img3d[pc.vel_new], c, sane(v));
+  imageStore(img3d[pc.fld_new], c, sane(f));
+}

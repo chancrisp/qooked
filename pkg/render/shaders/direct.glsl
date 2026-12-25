@@ -7,6 +7,8 @@
 void lamp_on(Light l, Pixel p, vec3 f0, out vec3 diff, out vec3 spec, out vec3 L, out float d) {
   diff = spec = vec3(0);
   vec3 e = light_arrives(l, p.pos, L, d);
+  // With real fire at the muzzle (r_smoke) the barrel need not turn white to tell of the shot.
+  if (F.air != 0ul && l.kind == LIGHT_OWN && (p.flags & GB_GUN) != 0) e *= min(1.0, 2.0 / max(max3(e), 1e-4));
   float nol = dot(p.n, L), flat_nol = dot(p.ng, L);
   if (nol <= 0.0 || max3(e) <= 0.0) return;
   // The face itself decides where light ends: relief and smoothed corners fade out before it turns away.

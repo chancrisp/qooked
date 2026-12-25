@@ -1,0 +1,256 @@
+// Smoke in the air: where its block lies, what the map says about walls, who puts something in, and on the GPU: it stays in its room,
+// moves along with nobody, and goes.
+namespace render
+
+test "the block of air lies around the eye and moves by eight cells" {
+    for level in 0u32..5 {
+        let (dim, cell) = air_size(level)
+        for i in 0..3 { assert dim[i] % 16 == 0 }
+        let was: q.Vec3 = air_corner(q.v3(0.0, 0.0, 0.0), dim, cell)
+        for k in 0u32..400 {
+            let eye: q.Vec3 = q.v3(k.to_f32() * 7.3 - 900.0, 500.0 - k.to_f32() * 3.1, k.to_f32() * 1.7)
+            let at: q.Vec3 = air_corner(eye, dim, cell)
+            let by: q.Vec3 = at.sub(was).scale(1.0 / (cell * 8.0))
+            for x in [by.x, by.y, by.z] { assert std.f32.abs(x - std.f32.round(x)) < 0.001 }
+            // The eye is never farther from the middle than half a step.
+            let off: q.Vec3 = eye.sub(at).sub(q.v3(dim[0].to_f32(), dim[1].to_f32(), dim[2].to_f32()).scale(cell * 0.5))
+            for x in [off.x, off.y, off.z] { assert std.f32.abs(x) <= cell * 4.0 + 0.01 }
+        }
+    }
+}
+
+test "the tree for the shaders says of every place what the map says" {
+    provide { std.sys.Host } {
+        let (m, at) = fx_map()?
+        let b: view model.Bsp = m.bsps[at]
+        let t: Vec<u32> = air_tree(b)
+        assert t.len() == b.nodes.len() * 6
+        let kinds: [u32; 3] = [0; 3]
+        for i in 0u32..4000 {
+            let p: q.Vec3 = q.v3(fx_rnd(i, 1) * 2400.0 - 1000.0, fx_rnd(i, 2) * 2400.0 - 1400.0, fx_rnd(i, 3) * 700.0 - 200.0)
+            let n: u32 = 0
+            while n < 0x8000_0000 {
+                let k: u64 = n.to_u64() * 6
+                let d: f32 = p.x * std.f32.from_bits(t[k]) + p.y * std.f32.from_bits(t[k + 1]) + p.z * std.f32.from_bits(t[k + 2]) - std.f32.from_bits(t[k + 3])
+                n = t[k + (if d >= 0.0 { 4 } else { 5 })]
+            }
+            let c: i32 = b.leafs[b.leaf_at(p)].contents
+            let want: u32 = if c == q.CONTENTS_SOLID || c == q.CONTENTS_SKY { 0xffff_fffe } else if c <= q.CONTENTS_WATER && c >= q.CONTENTS_LAVA { 0xffff_fffd } else { 0xffff_ffff }
+            assert n == want
+            kinds[(0xffff_ffff - n).to_u64()] += 1
+        }
+        assert kinds[0] > 100 && kinds[1] > 100
+    }
+}
+
+fn paper_of(name: str) -> (model.Models, u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cx: q.Ctx = q.Ctx.new()
+    let m: model.Models = model.Models {}
+    fx_load(mut cx, "progs/$name.mdl", "data/progs/$name.mdl")?
+    let i: u32 = m.load(mut cx, "progs/$name.mdl")
+    if m.list[i].what is .Alias { at } { return (m, at) }
+    assert false
+    (m, 0)
+}
+
+test "paper flames are found at the guns and torches that have them, and only there" {
+    provide { std.sys.Host } {
+        for (name, most) in [("v_shot", 2u64), ("v_shot2", 3), ("v_nail", 4), ("v_nail2", 4), ("v_rock", 2), ("v_rock2", 2), ("flame", 1), ("flame2", 2)] {
+            let (m, at) = paper_of(name)?
+            let a: view model.Alias = m.alias[at]
+            let p: PaperFire = paper_fire(a)
+            assert p.known && p.used && p.pieces.len() >= 1 && p.pieces.len() <= most
+            assert p.tris.len() == a.tris.len()
+            let n: u64 = 0
+            for t in p.tris { if t { n += 1 } }
+            // Not the whole gun.
+            assert n > 0 && (n < p.tris.len() / 2 || name.starts_with("flame"))
+            for piece in p.pieces {
+                let end: q.Vec3 = barrel_end(a, piece, 0)
+                assert std.f32.is_finite(end.x) && piece_lit(a, piece, 0) <= 1.0
+            }
+        }
+        for name in ["v_axe", "v_saw", "v_light", "soldier", "missile"] {
+            if !(std.sys.Fs.exists("data/progs/$name.mdl")?) { continue }
+            let (m, at) = paper_of(name)?
+            assert !paper_fire(m.alias[at]).used
+        }
+    }
+}
+
+/// Effects with a block of air of 1000 units around 0.
+fn airy_fx(dt: f32) -> Effects { Effects { smoky: true, dt, air_org: q.v3(-500.0, -500.0, -300.0), air_size: q.v3(1000.0, 1000.0, 600.0), palette: Vec.filled(256, q.Vec3 {}) } }
+
+test "an explosion puts the same smoke into the air at any frame rate, once" {
+    for rate in [20.0f32, 60.0, 144.0, 500.0] {
+        let e: Effects = airy_fx(1.0 / rate)
+        let b: FxBoom = FxBoom { id: 1, org: q.Vec3 {}, born: 0.0, seed: 7, airy: true }
+        let soot: f32 = 0.0
+        let heat: f32 = 0.0
+        for i in 0..rate.to_u64() {
+            e.puffs.clear()
+            e.boom_air(b, (i.to_f32() + 0.5) / rate)
+            for s in e.puffs {
+                soot += s.add[0]
+                heat += s.add[2]
+            }
+        }
+        assert std.f32.abs(soot - 1.5) < 0.08 && std.f32.abs(heat - 2.0) < 0.1
+    }
+}
+
+test "smoke behind a rocket is real where there is air, and particles where not" {
+    let e: Effects = airy_fx(0.0166)
+    let sc: q.Scene = q.Scene {}
+    for (x, kind) in [(0.0f32, q.PartKind.Smoke), (0.0, .Fire), (0.0, .Blood), (900.0, .Smoke)] { sc.parts.push(q.Particle { org: q.v3(x, 0.0, 0.0), kind, size: 1.0 }) }
+    e.add_particles(model.Models {}, sc)
+    assert e.items.len() == 2
+    e.items.clear()
+    e.smoky = false
+    e.add_particles(model.Models {}, sc)
+    assert e.items.len() == 4
+    // Without the air nobody puts anything into it, and no time that passes puts nothing in either.
+    e.hit_dust(q.Vec3 {}, 10.0, 1)
+    assert e.puffs.is_empty()
+    e.smoky = true
+    e.dt = 0.0
+    e.hit_dust(q.Vec3 {}, 10.0, 1)
+    assert e.puffs.is_empty()
+    e.dt = 0.01
+    e.hit_dust(q.Vec3 {}, 10.0, 1)
+    assert e.puffs.len() == 1 && e.puffs[0].add[1] > 0.1
+}
+
+test "when too many things smoke at once the weakest gives way" {
+    let a: Air = Air {}
+    for i in 0u32..AIR_SOURCES.to_u32() { a.sources.push(AirSource { add: [1.0 + i.to_f32(), 0.0, 0.0, 0.0], seed: i }) }
+    a.squeeze(AirSource { add: [0.5, 0.0, 0.0, 0.0], seed: 1000 }, 0.5)
+    assert a.sources[0].seed == 0
+    a.squeeze(AirSource { add: [5.5, 0.0, 0.0, 0.0], seed: 1001 }, 5.5)
+    assert a.sources[0].seed == 1001 && a.sources.len() == AIR_SOURCES
+}
+
+test "lava spits from its surface, everywhere about as often, and other maps not at all" {
+    provide { std.sys.Host } {
+        for (name, lava) in [("lq_e2m3", true), ("lq_e1m1", false)] {
+            let cx: q.Ctx = q.Ctx.new()
+            let m: model.Models = model.Models {}
+            fx_load(mut cx, "maps/$name.bsp", "data/maps/$name.bsp")?
+            let w: u32 = m.load_world(mut cx, "maps/$name.bsp") ?? 0
+            let b: view model.Bsp = m.bsps[m.bsp_of(w) ?? 0]
+            let spots: Vec<q.Vec3> = lava_spots(b)
+            assert spots.is_empty() != lava
+            for p in spots { assert b.leafs[b.leaf_at(p.sub(q.v3(0.0, 0.0, 1.0)))].contents == q.CONTENTS_LAVA }
+            if !lava { continue }
+            assert spots.len() > 50
+            let e: Effects = airy_fx(0.016)
+            e.lava = spots.clone()
+            let sc: q.Scene = q.Scene { time: 7.0 }
+            sc.view.org = spots[0].add(q.v3(0.0, 0.0, 60.0))
+            e.add_lava(sc)
+            assert e.items.len() > 10 && e.items.len() < 6000
+            for it in e.items { assert std.f32.is_finite(it.pos.z) && it.pos.z >= spots[0].z - 900.0 }
+            e.items.clear()
+            e.smoky = false
+            e.add_lava(sc)
+            assert e.items.is_empty()
+        }
+    }
+}
+
+/// Soot, dust and heat of the whole block, the middle of it, and how much lies in walls.
+struct AirSum { all: f32 = 0.0, mid: q.Vec3 = q.Vec3 {}, walled: f32 = 0.0, beyond: f32 = 0.0 }
+fn air_sum(s: GeoStage, b: model.Bsp, wall_x: f32) -> AirSum needs { gpu.Vk } {
+    let d: [u32; 3] = s.r.air.head.dim
+    let n: u64 = d[0].to_u64() * d[1].to_u64() * d[2].to_u64() * 4
+    let px: Vec<f32> = Vec.filled(n, 0.0)
+    assert gpu.Vk.img_get_f32(s.r.air.now(), 0, 0, mut px) == 0
+    let out: AirSum = AirSum {}
+    let i: u64 = 0
+    for z in 0..d[2] {
+        for y in 0..d[1] {
+            for x in 0..d[0] {
+                let v: f32 = px[i] + px[i + 1] + px[i + 2] + px[i + 3]
+                assert std.f32.is_finite(v) && v >= 0.0
+                i += 4
+                if v <= 0.0 { continue }
+                let p: q.Vec3 = s.r.air.head.org.add(q.v3(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5).scale(s.r.air.head.cell))
+                out.all += v
+                out.mid = out.mid.ma(v, p)
+                if p.x > wall_x { out.beyond += v }
+                if b.leafs[b.leaf_at(p)].contents == q.CONTENTS_SOLID { out.walled += v }
+            }
+        }
+    }
+    if out.all > 0.0 { out.mid = out.mid.scale(1.0 / out.all) }
+    out
+}
+
+test "scene: a rocket's smoke stays in its room and behind when the eye moves, that of an explosion rises, and both go" {
+    provide { gpu.Vk, Pod, std.sys.Host } {
+        let s: GeoStage = geo_open(["lq_e1m1"], ["missile"])?
+        let .Some(world) = s.models.load_world(mut s.cx, "maps/lq_e1m1.bsp") else { fail RenderError { why: "no map" } }
+        let at: u32 = s.models.bsp_of(world) ?? 0
+        let missile: u32 = s.models.load(mut s.cx, "progs/missile.mdl")
+        let v: q.View = q.View { org: q.v3(400.0, -471.0, 200.0), w: 160.0, h: 96.0, fov_x: 90.0, fov_y: 61.93 }
+        let sc: q.Scene = q.Scene { world: .Some(world), map_serial: 1, time: 1.0, dt: 0.0167, view: v }
+        // Before anything smokes the air sleeps.
+        let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+        assert s.r.air.on && s.r.fr.d.air == 0 && s.r.air.count == 0
+        for i in 0..14 {
+            sc.time += 0.0167
+            sc.ents.clear()
+            // Along the wall at x 544.
+            sc.ents.push(q.DrawEnt { id: 9, model: missile, org: q.v3(520.0, -540.0 + i.to_f32() * 10.0, 180.0) })
+            let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+        }
+        assert s.r.fr.d.air != 0 && s.r.air.count >= 12
+        let first: AirSum = air_sum(s, s.models.bsps[at], 560.0)
+        assert first.all > 10.0 && first.walled == 0.0 && first.beyond == 0.0
+        assert std.f32.abs(first.mid.y + 480.0) < 60.0 && std.f32.abs(first.mid.z - 180.0) < 30.0
+        sc.ents.clear()
+        // The eye goes away sideways: the block follows by whole steps, the smoke does not.
+        for _ in 0..40 {
+            sc.time += 0.0167
+            sc.view.org.x -= 4.0
+            let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+        }
+        let then: AirSum = air_sum(s, s.models.bsps[at], 560.0)
+        assert then.all > 1.0 && then.walled == 0.0 && then.beyond == 0.0
+        assert std.f32.abs(then.mid.x - first.mid.x) < 40.0 && std.f32.abs(then.mid.z - first.mid.z) < 30.0
+        // A pause holds everything.
+        let steps: u64 = s.r.air.count
+        sc.paused = true
+        for _ in 0..3 { let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)? }
+        assert s.r.air.count == steps && s.r.fr.d.air != 0
+        sc.paused = false
+        for _ in 0..4 {
+            sc.time += 3.0
+            let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+        }
+        assert s.r.fr.d.air == 0
+        // An explosion in the middle of the room.
+        fx_load(mut s.cx, "progs/s_explod.spr", "data/progs/s_explod.spr")?
+        let boom: u32 = s.models.load(mut s.cx, "progs/s_explod.spr")
+        for i in 0..50 {
+            sc.time += 0.0167
+            sc.ents.clear()
+            if i < 30 { sc.ents.push(q.DrawEnt { id: 11, model: boom, org: q.v3(400.0, -471.0, 170.0), pose_a: (i / 6).to_u32() }) }
+            let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+            if i == 8 { first = air_sum(s, s.models.bsps[at], 560.0) }
+        }
+        then = air_sum(s, s.models.bsps[at], 560.0)
+        assert first.all > 100.0 && then.all > 20.0 && then.walled == 0.0 && then.beyond == 0.0
+        assert then.mid.z > first.mid.z + 8.0
+        for _ in 0..4 {
+            sc.time += 3.0
+            let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+        }
+        assert s.r.fr.d.air == 0
+        // Off means that nothing of it is left.
+        let _ = s.cx.cv.set_name("r_smoke", "0")
+        let _ = s.r.frame(mut s.cx, s.models, sc, [], [], GEO_W, GEO_H)?
+        assert !s.r.air.on && s.r.air.vel[0] == 0 && s.r.fr.d.air == 0
+        turn_end(mut s)
+    }
+}

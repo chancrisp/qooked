@@ -16,11 +16,12 @@ same light; it is fast: 60 frames a second at 1080p on an RTX 3060 or RX 6700 XT
 | 2 | Lights: styles, moving lights | `lights.blood` | scene | `lights`, light grid |
 | 3 | Sky as light | `sky.blood`, `sky_*.comp` | sky texture or `.hdr` file | `env` |
 | 4 | Surfaces: nearest solid one, then nearest see-through one | `gbuffer.vert/.frag`, `front.vert/.frag` | tables, materials | `gb_*`, `fr_*` |
+| | Smoke: a step of the air, light on it (only while there is any) | `air.blood`, `air_*.comp` | effects, lights, map tree | table `air` |
 | 5 | Direct light with traced soft shadows, denoised | `direct.blood`, `direct_*.comp` | `gb_*`, light grid | `direct_diff`, `direct_spec` |
 | 6 | Bounces, sky light, occlusion, mirrors, denoised | `indirect.blood`, `indirect_*.comp` | `gb_*`, light maps, `env` | `indirect_diff`, `indirect_spec` |
 | 7 | Fog with light in it | `fog.blood`, `fog_*.comp` | lights, rays | `fog` |
 | 8 | Compose: light times surface, sky, water and glass, fog | `compose.blood`, `compose.comp`, `water.glsl` | all of the above | `hdr` |
-| 9 | Effects: particles, sprites, lightning, explosions | `effects.blood`, `fx_*` | scene, lights | `hdr` |
+| 9 | Smoke over the picture, then effects: particles, sprites, lightning, flames | `air.blood`, `air_march.comp`, `effects.blood`, `fx_*` | scene, lights, `air` | `hdr` |
 | 10 | Post: antialiasing over time (and upscaling), motion blur, bloom, exposure, tone mapping, grading | `post.blood`, `post_*.comp` | `hdr`, `gb_motion`, `gb_viewz` | `history`, `result` |
 | 11 | 2D layer | `overlay.blood` | quads, pictures | `result` |
 
@@ -112,6 +113,27 @@ solid surfaces. Lava glows and lights its room: its glow is changed by a driftin
 
 **Post** keeps Quake's darkness: exposure moves within narrow limits (see Balance), bloom only comes from what is really bright, motion blur is short and never touches the gun
 while the camera rests. Settings can turn each part off. With HDR output, paper white stays at `r_sdr_white` nits and only highlights go up to `r_hdr_peak`.
+
+### Smoke and fire
+
+With `r_smoke 1` a block of cells lies around the eye: 96 x 96 x 48 of 10 units at `r_quality` 0 and 1, up to 176 x 176 x 96 of 6 units at 4 (`air_size`). It moves
+with the player by eight cells at a time, so that what is in it stays where it is in the world. A cell holds soot, dust, heat and blood, and the speed of its air.
+
+- **Who puts something in** (`air_sources.blood`): explosions, rockets, muzzles, bullets in walls, saws, wounds. An `AirSource` is a thick line that adds stuff, pushes, or drags the
+  air along; 64 fit into a step. What only moves, a monster or the player, stirs air that is awake but wakes nothing.
+- **Walls** (`air_wall.comp`): each new cell asks the map's tree at eight places how much of it is wall or liquid. Doors and lifts are boxes and asked anew when they move.
+- **A step** (`air_step.comp`, `air_flow.comp`), at most 60 in a second: everything moves with the flow and never through a wall, heat rises and cools, swirls that the cells would
+  blur away get their strength back, then 8 to 18 rounds make the flow neither squeeze nor stretch. Explosions let the air grow in their middle.
+- **Light** (`air_light.comp`), for every eight cells: all lamps are added up, one of them gets a ray, and smoke on its way takes its part. Fire lights the smoke around it.
+- **The eye** (`air_march.comp`) looks through it at half size, with small curls that are finer than the cells and drift with the flow. `air_time.comp` smooths that over time,
+  `air_over.frag` lays it over the picture. Mirrors and water take a coarser look (`air_along`), lamps throw its shadow (`air_shade`), sparks behind it are dimmed (`fx_smoke`).
+- **It must stay a game.** Smoke hides at most `AirHead.most` of what is behind it, more only while it burns, and nothing right before the eye.
+- **Flames** (`effects_fire.blood`, `fx_blaze.frag`): guns and torches of 1996 carry flames of paper, pieces of the model painted only in the colours that glow. `paper_fire` finds
+  them; they are left out of the picture, and a small cloud burns at their place. Rays still see the paper, so torches keep their mirror images.
+- Until something smokes, and 11 seconds after the last puff, the air sleeps and costs nothing (`F.air` is 0). With `r_smoke 0` its images are given back.
+
+Cost on an RTX 5070 Ti in a hall into which rockets fly without a pause, a picture, with all that smoke does to lamps, mirrors and water: 2.9 ms at 2400 x 1350 with
+`r_quality 4`, 1.7 ms at 1080p with 3, 0.5 ms at 1080p with 1.
 
 ### What a fight leaves behind
 

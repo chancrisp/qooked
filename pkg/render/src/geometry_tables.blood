@@ -71,6 +71,8 @@ pub struct AliasMesh {
     pub corners: u32 = 0
     pub first_index: u32 = 0
     pub indices: u32 = 0
+    /// So many of them, from the first on, are no paper flame (effects_fire.blood).
+    pub bare: u32 = 0
     /// First packed corner of pose 0, corners of a pose in the file, number of poses.
     pub first_pose: u32 = 0
     pub pose_verts: u32 = 0

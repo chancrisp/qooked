@@ -22,14 +22,16 @@ pub const FX_HEAT: u32 = 40
 
 /// An explosion that goes on after its sprite is gone.
 @derive(Copy)
-pub struct FxBoom { pub id: u32, pub org: q.Vec3, pub born: f64, pub seed: u32 }
+pub struct FxBoom { pub id: u32, pub org: q.Vec3, pub born: f64, pub seed: u32, pub airy: bool }
 /// A shot that just went off. `at` is the muzzle in the space of the model.
 @derive(Copy)
-pub struct FxFlash { pub id: u32, pub born: f64, pub seen: f64, pub seed: u32, pub at: q.Vec3 }
+pub struct FxFlash { pub id: u32, pub born: f64, pub seen: f64, pub seed: u32, pub at: q.Vec3, pub pose: u32 = 0 }
 
 /// Seconds that the smoke of an explosion stays.
 pub const BOOM_LASTS: f32 = 1.5
 priv const FLASH_LASTS: f32 = 0.075
+/// The number of the gun in the hands among the flashes.
+priv const OWN_FLASH: u32 = 0xffff_fff0
 
 /// These entities are drawn here and not as triangles: sprites and lightning. The scene job leaves them out.
 pub fn fx_draws(models: model.Models, e: q.DrawEnt) -> bool {
@@ -54,7 +56,7 @@ pub fn fx_rnd(seed: u32, n: u32) -> f32 { (fx_mix(seed, n) >> 8).to_f32() / 1677
 fn fx_both(seed: u32, n: u32) -> f32 { fx_rnd(seed, n) * 2.0 - 1.0 }
 
 /// Where a model points: unlike views, positive pitch means up (R_RotateForEntity).
-priv fn model_axes(angles: q.Vec3) -> q.Axes { q.angle_vectors(q.v3(0.0 - angles.x, angles.y, angles.z)) }
+fn model_axes(angles: q.Vec3) -> q.Axes { q.angle_vectors(q.v3(0.0 - angles.x, angles.y, angles.z)) }
 
 pub fn Effects.add_things(mut e: Effects, mut cx: q.Ctx, mut fr: Frame, models: model.Models, sc: q.Scene, mut mats: Materials) needs { gpu.Vk, Pod } fails { RenderError } {
     if sc.map_serial != e.map_serial || sc.time < e.time - 0.001 { e.forget() }
@@ -67,7 +69,7 @@ pub fn Effects.add_things(mut e: Effects, mut cx: q.Ctx, mut fr: Frame, models: 
         match models.list[d.model].what {
             .Sprite { at } => {
                 let name: str = models.sprites[at].name
-                if name.ends_with("s_explod.spr") { e.keep_boom(sc.time, d) } else { e.add_sprite(mut cx, fr, models.sprites[at], d, mut mats)? }
+                if name.ends_with("s_explod.spr") { e.keep_boom(models, sc, d) } else { e.add_sprite(mut cx, fr, models.sprites[at], d, mut mats)? }
             }
             .Alias { at } => {
                 if is_bolt(models.list[d.model].name) {
@@ -80,8 +82,10 @@ pub fn Effects.add_things(mut e: Effects, mut cx: q.Ctx, mut fr: Frame, models: 
                         beam.links += 1
                     }
                 } else {
+                    e.stir_air(d, models.alias[at])
+                    let _ = e.add_flame(models, at, d, sc)
                     if models.alias[at].flags & model.MF_ROCKET != 0 { e.add_rocket(d, sc.time) }
-                    e.add_flash(models.alias[at], d, sc.time, false, d.effects & 2 != 0)
+                    e.add_flash(models, at, d, sc.time, false, d.effects & 2 != 0)
                     if d.effects & 8 != 0 && fr.d.img.gb_surface != 0 { e.add_aura(d, sc) }
                 }
             }
@@ -92,13 +96,16 @@ pub fn Effects.add_things(mut e: Effects, mut cx: q.Ctx, mut fr: Frame, models: 
     e.add_booms(sc)
     if sc.gun is .Some(gun) { e.add_gun(gun, models, sc, fr.d.img.gb_surface != 0) }
     let now: f64 = sc.time
-    e.flashes.retain { f => now - f.seen < 0.15 }
+    e.flashes.retain { f => now - f.seen < (if f.id == OWN_FLASH { 1.4 } else { 0.15 }) }
 }
 
 /// Forgets what goes on: new map, jump in time.
 pub fn Effects.forget(mut e: Effects) {
     e.booms.clear()
     e.flashes.clear()
+    e.shards.clear()
+    e.are.clear()
+    e.was.clear()
     e.saw_forget()
     e.marks_forget()
 }
@@ -106,14 +113,17 @@ pub fn Effects.forget(mut e: Effects) {
 // --- Explosions ------------------------------------------------------------------------------------------------------------------
 
 /// The sprite tells that something exploded and how long ago; from then on the explosion lives by itself.
-priv fn Effects.keep_boom(mut e: Effects, time: f64, d: q.DrawEnt) {
+priv fn Effects.keep_boom(mut e: Effects, models: model.Models, sc: q.Scene, d: q.DrawEnt) {
+    let time: f64 = sc.time
     for b in e.booms {
         if b.id == d.id && b.org.sub(d.org).length() < 8.0 && time - b.born < 0.8 { return }
     }
     if e.booms.len() >= 24 { let _ = try e.booms.remove(0) }
     let seed: u32 = fx_mix(d.id, d.org.x.to_bits() ^ d.org.y.to_bits())
     e.want_mark(d.org, MARK_BURN, 38.0, 52.0)
-    e.booms.push(FxBoom { id: d.id, org: d.org, born: time - d.pose_a.to_f64() * 0.1, seed })
+    let b: FxBoom = FxBoom { id: d.id, org: d.org, born: time - d.pose_a.to_f64() * 0.1, seed, airy: e.smokes(models, sc, d.org) }
+    e.booms.push(b)
+    if b.airy { e.throw_shards(b) }
 }
 
 priv fn Effects.add_booms(mut e: Effects, sc: q.Scene) {
@@ -122,7 +132,9 @@ priv fn Effects.add_booms(mut e: Effects, sc: q.Scene) {
     for i in 0..e.booms.len() {
         let b: FxBoom = e.booms[i]
         let age: f32 = (now - b.born).to_f32() + 0.012
-        e.items.push(FxItem { pos: b.org, size: 62.0, life: 1.0 - age / BOOM_LASTS, glow: age, kind: FX_BOOM, seed: b.seed })
+        if b.airy { e.boom_air(b, age) }
+        // With smoke in the air this is only the first flame.
+        if !b.airy || age < 0.55 { e.items.push(FxItem { pos: b.org, size: 62.0, life: 1.0 - age / BOOM_LASTS, glow: age, kind: FX_BOOM, seed: b.seed, a: if b.airy { 1 } else { 0 } }) }
         if age < 0.10 {
             // The flash: blinding for two or three frames.
             let k: f32 = 1.0 - age / 0.10
@@ -225,6 +237,7 @@ priv fn Effects.add_beam(mut e: Effects, b: FxBeam, fr: Frame, models: model.Mod
             e.items.push(FxItem { pos: at, dir: v, size: 1.0, life: 1.0 - age * 5.0, color: q.v3(0.6, 0.8, 1.0), kind: q.PartKind.Spark.tag().to_u32(), seed: s })
         }
         e.want_mark(end, MARK_BURN, 7.0, 16.0)
+        e.bolt_smoke(end, way, seed)
     }
 }
 
@@ -287,7 +300,7 @@ priv fn Effects.add_rocket(mut e: Effects, d: q.DrawEnt, time: f64) {
 }
 
 /// The point of a model that reaches farthest forward in a pose: the muzzle of a gun, the hands of a shambler.
-priv fn farthest(a: model.Alias, pose: u32) -> q.Vec3 {
+fn farthest(a: model.Alias, pose: u32) -> q.Vec3 {
     let n: u64 = a.numverts.to_u64()
     let first: u64 = pose.to_u64() * n
     if n == 0 || first + n > a.poses.len() { return q.v3(24.0, 0.0, 8.0) }
@@ -315,7 +328,7 @@ priv fn middle(a: model.Alias, pose: u32) -> q.Vec3 {
     sum.scale(1.0 / n.to_f32()).mul(a.scale)
 }
 
-priv fn in_world(d: q.DrawEnt, p: q.Vec3) -> q.Vec3 {
+fn in_world(d: q.DrawEnt, p: q.Vec3) -> q.Vec3 {
     let a: q.Axes = model_axes(d.angles)
     d.org.ma(p.x * d.scale, a.forward).ma(0.0 - p.y * d.scale, a.right).ma(p.z * d.scale, a.up)
 }
@@ -327,23 +340,36 @@ priv fn gun_muzzle(gun: q.DrawEnt, models: model.Models) -> q.Vec3 {
     gun.org
 }
 
+/// The middle of all barrels of a gun as it is held now.
+priv fn barrel_of(paper: Vec<PaperFire>, a: model.Alias, alias: u32, d: q.DrawEnt) -> q.Vec3 {
+    if alias.to_u64() >= paper.len() || paper[alias].pieces.is_empty() { return farthest(a, d.pose_b) }
+    let sum: q.Vec3 = q.Vec3 {}
+    for i in 0..paper[alias].pieces.len() { sum = sum.add(barrel_end(a, paper[alias].pieces[i], d.pose_b)) }
+    sum.scale(1.0 / paper[alias].pieces.len().to_f32())
+}
+
 /// Shows the flash of a shot. `fires`: the flag is up in this frame. It may be up for one frame only, or for as long as a gun shoots.
-priv fn Effects.add_flash(mut e: Effects, a: model.Alias, d: q.DrawEnt, time: f64, mine: bool, fires: bool) {
-    let id: u32 = if mine { 0xffff_fff0 } else { d.id }
+priv fn Effects.add_flash(mut e: Effects, models: model.Models, alias: u32, d: q.DrawEnt, time: f64, mine: bool, fires: bool) {
+    let a: view model.Alias = models.alias[alias]
+    let id: u32 = if mine { OWN_FLASH } else { d.id }
     let at: u64 = e.flashes.len()
     for i in 0..e.flashes.len() { if e.flashes[i].id == id { at = i } }
     if at == e.flashes.len() {
         if !fires { return }
-        e.flashes.push(FxFlash { id, born: time, seen: time, seed: fx_mix(d.id, (time * 100.0).to_u64().to_u32()), at: farthest(a, if mine { 0 } else { d.pose_b }) })
+        e.flashes.push(FxFlash { id, born: time, seen: time, seed: fx_mix(d.id, (time * 100.0).to_u64().to_u32()), at: farthest(a, if mine { 0 } else { d.pose_b }), pose: d.pose_b })
     }
     if fires && time - e.flashes[at].born >= 0.1 {
         e.flashes[at].born = time
         e.flashes[at].seed = fx_mix(e.flashes[at].seed, 1)
+        e.flashes[at].pose = d.pose_b
     }
     if fires { e.flashes[at].seen = time }
     let f: FxFlash = e.flashes[at]
-    let k: f32 = 1.0 - (time - f.born).to_f32() / FLASH_LASTS
+    let age: f32 = (time - f.born).to_f32()
+    if mine && shot_of(a.name) != 0 && e.smoky { e.gun_breath(in_world(d, barrel_of(e.paper, a, alias, d)), model_axes(d.angles).forward, shot_of(a.name), (time - f.seen).to_f32()) }
+    let k: f32 = 1.0 - age / FLASH_LASTS
     if k <= 0.0 { return }
+    if if mine { e.gun_fire(models, alias, d, f, k, age) } else { e.other_fire(a, d, f, k, age) } { return }
     let blue: bool = a.name.ends_with("v_light.mdl") || a.name.ends_with("shambler.mdl")
     // The lightning gun fires without a pause: its fork must stay visible.
     let big: f32 = if a.name.ends_with("v_light.mdl") { 0.5 } else if a.name.contains("v_rock") { 1.5 } else if a.name.contains("v_nail") { 0.75 } else { 1.0 }
@@ -388,7 +414,7 @@ priv fn Effects.add_gun(mut e: Effects, gun: q.DrawEnt, models: model.Models, sc
         }
     }
     let name: str = models.alias[at].name
-    e.add_flash(models.alias[at], gun, sc.time, true, fires && !name.ends_with("v_axe.mdl") && !name.ends_with("v_saw.mdl"))
+    e.add_flash(models, at, gun, sc.time, true, fires && !name.ends_with("v_axe.mdl") && !name.ends_with("v_saw.mdl"))
     if power && surfaces { e.items.push(FxItem { pos: sc.view.org.ma(30.0, ahead), size: 60.0, color: color.mul(color), glow: 1.4, kind: FX_AURA, a: 1 }) }
 }
 

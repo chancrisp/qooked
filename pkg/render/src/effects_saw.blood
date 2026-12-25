@@ -82,6 +82,7 @@ pub fn Effects.add_saws(mut e: Effects, models: model.Models, sc: q.Scene) {
         e.saw_chain(s)
         if dt > 0.0 {
             e.saw_breath(s, dt)
+            e.saw_air(s)
             if s.bites { e.saw_bite(s, sc, dt) }
         }
         if s.rev > 0.05 && !s.wet {

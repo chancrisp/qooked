@@ -4,6 +4,7 @@
 #define FX_ITEM_GLSL
 #include "lights.glsl"
 #include "fog.glsl"
+#include "air_data.glsl"
 
 // 0..8 are the tags of q.PartKind.
 #define FX_DOT 0
@@ -25,6 +26,8 @@
 #define FX_BUBBLE 24
 #define FX_AURA 25
 #define FX_BOOM 32
+#define FX_SHOT 36
+#define FX_FLAME 37
 #define FX_HEAT 40
 
 uint fx_hash(uint a, uint b) { return pcg(a ^ pcg(b)); }
@@ -60,6 +63,15 @@ vec4 fx_noise(vec3 p) { return textureLod(S3D(pc.noise, LINEAR_REPEAT), p, 0.0);
 // Light around a small bright thing: strong in the middle, long and faint outside, 0 at r 1.
 float fx_bloom(float r) { float w = max(0.0, 1.0 - r * r); return w * w * (1.0 / (1.0 + 30.0 * r * r)); }
 
+// What smoke in front of view depth z leaves: air_march.comp says where its middle is and how deep it is.
+float fx_smoke(ivec2 px, float z) {
+  if (F.air == 0ul) return 1.0;
+  vec2 uv = (vec2(px) + 0.5) / vec2(F.size);
+  vec4 at = textureLod(S2D(AirRef(F.air).seen_z, LINEAR_CLAMP), uv, 0.0);
+  float left = max(textureLod(S2D(AirRef(F.air).seen, LINEAR_CLAMP), uv, 0.0).a, 1.0 - AirRef(F.air).most);
+  float part = smoothstep(at.x - 1.6 * at.y - 4.0, at.x + 1.6 * at.y + 4.0, z);
+  return pow(left, part);
+}
 // How much of something at view depth z one sees at a pixel: hidden by surfaces, faded over `soft` units where it touches
 // them, dimmed by water and glass in front of it, gone right before the eye.
 float fx_visible(ivec2 px, float z, float soft) {
@@ -69,6 +81,7 @@ float fx_visible(ivec2 px, float z, float soft) {
     float front = FETCH(F.img.fr_viewz, px).r;
     if (z > front) v *= mix(1.0, 1.0 - front_cover(px), clamp((z - front) / soft, 0.0, 1.0));
   }
+  if (v > 0.0) v *= fx_smoke(px, z);
   return v;
 }
 #endif

@@ -235,7 +235,7 @@ test "of too many particles the near ones show, not the oldest" {
     for i in 0..12000 { sc.parts.push(q.Particle { org: q.v3(if i < 11000 { 2000.0 } else { 50.0 }, 0.0, 0.0), size: 1.0 }) }
     let fr: Frame = Frame {}
     fr.d.fwd = q.v3(1.0, 0.0, 0.0)
-    e.add_particles(sc)
+    e.add_particles(model.Models {}, sc)
     e.sort(fr)
     let near: u64 = 0
     for it in e.sorted { if it.pos.x < 100.0 { near += 1 } }

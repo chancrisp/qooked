@@ -1,0 +1,87 @@
+// Lava spits: embers rise from its surface and drift, and here and there a bubble bursts (r_smoke).
+namespace render
+
+/// Units between two places that spit.
+priv const LAVA_APART: f32 = 64.0
+priv const LAVA_NEAR: f32 = 800.0
+priv const LAVA_SPOTS: u64 = 40000
+
+/// Spreads places evenly over all lava of a map that looks up.
+pub fn lava_spots(b: model.Bsp) -> Vec<q.Vec3> {
+    let out: Vec<q.Vec3> = []
+    if b.submodels.is_empty() { return out }
+    let left: f32 = 0.0
+    let first: u32 = b.submodels[0].firstface
+    for i in first..first + b.submodels[0].numfaces {
+        let f: model.Face = b.faces[i]
+        if f.kind != .Lava || f.numverts < 3 { continue }
+        let up: f32 = b.planes[f.plane].normal.z
+        if (if f.back { 0.0 - up } else { up }) < 0.7 { continue }
+        let a: q.Vec3 = b.face_verts[f.firstvert]
+        for k in 1..f.numverts - 1 {
+            let u: q.Vec3 = b.face_verts[f.firstvert + k].sub(a)
+            let v: q.Vec3 = b.face_verts[f.firstvert + k + 1].sub(a)
+            left += 0.5 * u.cross(v).length() / (LAVA_APART * LAVA_APART)
+            while left >= 1.0 && out.len() < LAVA_SPOTS {
+                left -= 1.0
+                let s: u32 = fx_mix(i, k * 977 + out.len().to_u32())
+                let x: f32 = fx_rnd(s, 1)
+                let y: f32 = fx_rnd(s, 2)
+                if x + y > 1.0 {
+                    x = 1.0 - x
+                    y = 1.0 - y
+                }
+                let at: q.Vec3 = a.ma(x, u).ma(y, v)
+                // The bottom of a fall of lava looks up too, into the lava.
+                if b.leafs[b.leaf_at(at.add(q.v3(0.0, 0.0, 1.0)))].contents == q.CONTENTS_EMPTY { out.push(at) }
+            }
+        }
+    }
+    out
+}
+
+pub fn Effects.load_map(mut e: Effects, b: model.Bsp) { e.lava = lava_spots(b) }
+
+/// What flies above the lava near the eye. Nothing is remembered: time and place say it all.
+fn Effects.add_lava(mut e: Effects, sc: q.Scene) {
+    if !e.smoky { return }
+    for i in 0..e.lava.len() {
+        let p: q.Vec3 = e.lava[i]
+        let far: f32 = p.sub(sc.view.org).length()
+        if far > LAVA_NEAR { continue }
+        let seed: u32 = fx_mix(i.to_u32(), 0x1a7a)
+        let dim: f32 = std.f32.min((1.0 - far / LAVA_NEAR) * 3.0, 1.0)
+        let lasts: f32 = 2.2 + 2.6 * fx_rnd(seed, 1)
+        let turn: f64 = sc.time / lasts.to_f64() + fx_rnd(seed, 2).to_f64()
+        let k: f32 = (turn - std.f64.floor(turn)).to_f32()
+        let s: u32 = fx_mix(seed, (turn - std.f64.floor(turn / 65536.0) * 65536.0).to_u32())
+        let from: q.Vec3 = p.add(q.v3(fx_both(s, 1) * 40.0, fx_both(s, 2) * 40.0, 0.0))
+        if fx_rnd(s, 3) < 0.07 {
+            // A bubble: glowing drops fly up in a crown and fall back.
+            let age: f32 = k * lasts
+            if age > 1.0 { continue }
+            for n in 0u32..9 {
+                let r: u32 = fx_mix(s, 40 + n)
+                let way: f32 = (n.to_f32() + fx_rnd(r, 1)) * 0.698
+                let v: q.Vec3 = q.v3(std.f32.cos(way), std.f32.sin(way), 0.0).scale(25.0 + 60.0 * fx_rnd(r, 2)).add(q.v3(0.0, 0.0, 130.0 + 150.0 * fx_rnd(r, 3)))
+                let at: q.Vec3 = p.ma(age, v)
+                at.z -= 300.0 * age * age
+                if at.z < p.z { continue }
+                v.z -= 600.0 * age
+                e.items.push(FxItem { pos: at, dir: v, size: 1.0 + 1.5 * fx_rnd(r, 4), life: 1.0 - 0.6 * age, color: q.v3(1.0, 0.50, 0.17), glow: 26.0 * dim * (1.0 - 0.6 * age), kind: FX_SAW_SPARK, seed: r })
+            }
+            if age < 0.25 { e.items.push(FxItem { pos: p.add(q.v3(0.0, 0.0, 3.0)), size: 26.0, color: q.v3(1.0, 0.45, 0.12), glow: 0.9 * dim * (1.0 - age * 4.0), kind: FX_GLOW, seed: s }) }
+            continue
+        }
+        if fx_rnd(s, 4) < 0.15 { continue }
+        let high: f32 = 60.0 + 170.0 * fx_rnd(s, 5)
+        let wide: f32 = 6.0 + 14.0 * fx_rnd(s, 6)
+        let a: f32 = 6.3 * fx_rnd(s, 7) + 5.0 * k
+        let sway: q.Vec3 = q.v3(std.f32.cos(a), std.f32.sin(1.3 * a), 0.0).scale(wide * k)
+        let v: q.Vec3 = q.v3(0.0 - std.f32.sin(a), std.f32.cos(1.3 * a), 0.0).scale(wide * k * 1.4).add(q.v3(0.0, 0.0, high / lasts * (1.5 - k)))
+        // It glows up once or twice on its way before it is cold.
+        let beat: f32 = 0.55 + 0.45 * std.f32.sin(k * (14.0 + 20.0 * fx_rnd(s, 8)) + 6.0 * fx_rnd(s, 9))
+        let fade: f32 = std.f32.min(k * 12.0, 1.0) * (1.0 - k)
+        e.items.push(FxItem { pos: from.add(sway).add(q.v3(0.0, 0.0, 1.0 + high * k * (1.5 - 0.5 * k))), dir: v, size: 0.9 + 1.1 * fx_rnd(s, 10), life: 1.0 - k, color: q.v3(1.0, 0.50, 0.17), glow: 70.0 * dim * fade * beat, kind: FX_SAW_SPARK, seed: s })
+    }
+}

@@ -218,6 +218,7 @@ pub enum Cv {
     RDrawparticles
     RDecals
     RGore
+    RSmoke
     RNovis
     RLerpmodels
     RDynamic
@@ -450,6 +451,7 @@ pub fn cvar_defs() -> Vec<CvarDef> {
         cvar_def(.RDrawparticles, "r_particles", "1", true, false)
         cvar_def(.RDecals, "r_decals", "1", true, false)
         cvar_def(.RGore, "r_gore", "1", true, false)
+        cvar_def(.RSmoke, "r_smoke", "1", true, false)
         cvar_def(.RNovis, "r_novis", "0", false, false)
         cvar_def(.RLerpmodels, "r_lerpmodels", "1", false, false)
         cvar_def(.RDynamic, "r_dynamic", "1", false, false)

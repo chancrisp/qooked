@@ -39,7 +39,13 @@ pub fn Geometry.add_alias(mut g: Geometry, a: model.Alias) -> AliasMesh needs { 
     let index: Vec<u32> = Vec.with_capacity(a.tris.len() * 3)
     let w: f32 = std.num.max(a.skin_w, 1).to_f32()
     let h: f32 = std.num.max(a.skin_h, 1).to_f32()
-    for i in 0..a.tris.len() {
+    // Paper flames come last, so that they can be left out.
+    let paper: PaperFire = paper_fire(a)
+    let order: Vec<u64> = []
+    for i in 0..a.tris.len() { if !paper.used || !paper.tris[i] { order.push(i) } }
+    let bare: u64 = order.len() * 3
+    if paper.used { for i in 0..a.tris.len() { if paper.tris[i] { order.push(i) } } }
+    for i in order {
         let t: [u32; 3] = a.tris[i]
         // Triangles of the file run clockwise.
         for k in [0u64, 2, 1] {
@@ -66,7 +72,7 @@ pub fn Geometry.add_alias(mut g: Geometry, a: model.Alias) -> AliasMesh needs { 
     let _ = gpu.Vk.buf_put_u32(g.indices.buf, i0 * 4, index)
     let _ = gpu.Vk.buf_put_u32(g.poses.buf, p0 * 4, poses)
     AliasMesh {
-        ready: true, first_corner: c0.to_u32(), corners: n.to_u32(), first_index: i0.to_u32(), indices: index.len().to_u32()
+        ready: true, first_corner: c0.to_u32(), corners: n.to_u32(), first_index: i0.to_u32(), indices: index.len().to_u32(), bare: bare.to_u32()
         first_pose: p0.to_u32(), pose_verts: a.numverts, poses: a.numposes, mins: a.mins, maxs: a.maxs, scale: a.scale, org: a.scale_origin
         lamp: is_lamp(a.name), holey: a.flags & model.MF_HOLEY != 0
     }
@@ -114,7 +120,8 @@ pub fn Geometry.add_model(mut g: Geometry, mut cx: q.Ctx, models: model.Models, 
     g.remember(mut i, e, slot)
     g.insts.push(i)
     let (mins, maxs) = moved_box(i.xform, m.mins, m.maxs)
-    if role != .Body && (gun || g.cam.sees(mins, maxs)) { g.solid.push(DrawCall { inst: at, first: m.first_index, count: m.indices, holes: m.holey || e.alpha < 0.999 }) }
+    let seen: u32 = if g.real_fire { m.bare } else { m.indices }
+    if role != .Body && seen > 0 && (gun || g.cam.sees(mins, maxs)) { g.solid.push(DrawCall { inst: at, first: m.first_index, count: seen, holes: m.holey || e.alpha < 0.999 }) }
 
     let a: u32 = if e.pose_a < m.poses { e.pose_a } else { 0 }
     let b: u32 = if e.pose_b < m.poses { e.pose_b } else { 0 }

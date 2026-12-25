@@ -1,0 +1,67 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Air cannot be squeezed: a pressure is looked for that takes away whatever the step has squeezed, and it stops the flow at walls.
+// what 0: how much more flows out of each cell than in. 1: a better guess of the pressure. 2: the pressure turns the flow. 3: where it
+// swirls, for the next step.
+#include "common.glsl"
+#include "air_data.glsl"
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+layout(push_constant, scalar) uniform PushBlock { AirRef air; uint what; uint src; uint dst; uint div; uint fresh; } pc;
+#define A pc.air
+vec4 get(uint img, ivec3 c) { return texelFetch(tex3d[nonuniformEXT(img)], c, 0); }
+const ivec3 SIDE[6] = ivec3[6](ivec3(1, 0, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0), ivec3(0, -1, 0), ivec3(0, 0, 1), ivec3(0, 0, -1));
+void main() {
+  ivec3 c = ivec3(gl_GlobalInvocationID), top = ivec3(A.dim) - 1;
+  if (any(greaterThan(c, top))) return;
+  bool full = get(A.wall, c).r > 0.5;
+  if (pc.what == 0u) {
+    if (full) { imageStore(img3d[pc.dst], c, vec4(0)); return; }
+    float sum = 0.0;
+    for (int i = 0; i < 6; i++) {
+      ivec3 n = clamp(c + SIDE[i], ivec3(0), top);
+      if (get(A.wall, n).r > 0.5) continue;
+      sum += dot(get(pc.src, n).xyz, vec3(SIDE[i]));
+    }
+    imageStore(img3d[pc.dst], c, vec4(0.5 * sum - get(pc.src, c).w * A.cell));
+  } else if (pc.what == 1u) {
+    if (full) { imageStore(img3d[pc.dst], c, vec4(0)); return; }
+    // The first guess is the pressure of the last step, which lies where the block was.
+    ivec3 o = pc.fresh != 0u ? A.shift : ivec3(0);
+    float mid = 0.0, sum = 0.0;
+    bool is_in = all(greaterThanEqual(c + o, ivec3(0))) && all(lessThanEqual(c + o, top));
+    if (pc.fresh != 2u && is_in) mid = get(pc.src, c + o).r;
+    for (int i = 0; i < 6; i++) {
+      ivec3 n = c + SIDE[i];
+      if (any(lessThan(n, ivec3(0))) || any(greaterThan(n, top))) continue;      // open sky around the block
+      if (get(A.wall, n).r > 0.5) { sum += mid; continue; }
+      ivec3 m = n + o;
+      if (pc.fresh != 2u && all(greaterThanEqual(m, ivec3(0))) && all(lessThanEqual(m, top))) sum += get(pc.src, m).r;
+    }
+    imageStore(img3d[pc.dst], c, vec4((sum - get(pc.div, c).r) / 6.0));
+  } else if (pc.what == 3u) {
+    vec3 v[6];
+    for (int i = 0; i < 6; i++) v[i] = get(pc.src, clamp(c + SIDE[i], ivec3(0), top)).xyz;
+    vec3 w = 0.5 * vec3((v[2].z - v[3].z) - (v[4].y - v[5].y), (v[4].x - v[5].x) - (v[0].z - v[1].z), (v[0].y - v[1].y) - (v[2].x - v[3].x));
+    imageStore(img3d[pc.dst], c, full ? vec4(0) : sane(vec4(w, length(w))));
+  } else {
+    if (full) { imageStore(img3d[pc.dst], c, vec4(0)); return; }
+    vec4 v = get(pc.src, c);
+    float mid = get(pc.div, c).r, p[6];
+    bool shut[6];
+    for (int i = 0; i < 6; i++) {
+      ivec3 n = c + SIDE[i];
+      bool out_ = any(lessThan(n, ivec3(0))) || any(greaterThan(n, top));
+      shut[i] = !out_ && get(A.wall, n).r > 0.5;
+      p[i] = out_ ? 0.0 : shut[i] ? mid : get(pc.div, n).r;
+    }
+    v.xyz -= 0.5 * vec3(p[0] - p[1], p[2] - p[3], p[4] - p[5]);
+    // Along a wall, not into it.
+    if (shut[0]) v.x = min(v.x, 0.0);
+    if (shut[1]) v.x = max(v.x, 0.0);
+    if (shut[2]) v.y = min(v.y, 0.0);
+    if (shut[3]) v.y = max(v.y, 0.0);
+    if (shut[4]) v.z = min(v.z, 0.0);
+    if (shut[5]) v.z = max(v.z, 0.0);
+    imageStore(img3d[pc.dst], c, sane(v));
+  }
+}

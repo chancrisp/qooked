@@ -11,7 +11,8 @@ What changed, for people who play Qooked and for those who build on it. The form
 - Gamepads rumble with your shots, hits you take, explosions near you and the chainsaw. Options, Mouse, "Rumble".
 - Playing alone, time stands still for a twentieth of a second when a monster is torn apart. Options, Game, "Kill freeze".
 - The chainsaw cuts in two whom it kills, along the way you swing it: across, from top to bottom, or only the head. Both parts fall, slide and bleed, and can be cut again, as can bodies that died of other weapons. Options, Game, "Cut bodies".
-- "Classic look" turns all five off. Monsters, weapons and damage are as they were.
+- Smoke, fire and dust move through the rooms as air does. Explosions roll, rise and turn to smoke, throw burning pieces and blow older smoke away; smoke stops at walls and doors, takes the light of lamps, and shows in water and mirrors. Every gun has a flame of its own, torches burn and bend in the wind, lava spits. Whoever stands in smoke stays in sight. Options, Graphics, "Smoke and fire" turns it off.
+- "Classic look" turns all six off. Monsters, weapons and damage are as they were.
 
 ### Fixed
 

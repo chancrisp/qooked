@@ -1,0 +1,34 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Which cells of the air are wall or liquid: asks the map's tree at eight places of a cell. What was there already moves along with the block.
+// With `boxes` 1 it lays doors and lifts over the result of the first run.
+#include "common.glsl"
+#include "air_data.glsl"
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+struct AirNode { vec4 plane; ivec2 kids; };   // a child below zero: -1 air, -2 wall or sky, -3 liquid
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer AirNodes { AirNode at[]; };
+layout(push_constant, scalar) uniform PushBlock { AirRef air; AirNodes nodes; uint old; uint dst; uint fresh; uint boxes; ivec3 moved; } pc;
+bool full(vec3 p) {
+  int n = 0;
+  for (int i = 0; i < 128 && n >= 0; i++) { AirNode k = pc.nodes.at[n]; n = dot(p, k.plane.xyz) >= k.plane.w ? k.kids.x : k.kids.y; }
+  return n < -1;
+}
+void main() {
+  ivec3 c = ivec3(gl_GlobalInvocationID), dim = ivec3(pc.air.dim);
+  if (any(greaterThanEqual(c, dim))) return;
+  vec3 mid = pc.air.org + (vec3(c) + 0.5) * pc.air.cell;
+  float v = 0.0;
+  if (pc.boxes == 1u) {
+    v = texelFetch(tex3d[pc.old], c, 0).r;
+    for (uint i = 0u; i < pc.air.boxes && v < 1.0; i++)
+      if (all(greaterThan(mid, pc.air.box[i].lo)) && all(lessThan(mid, pc.air.box[i].hi))) v = 1.0;
+  } else {
+    ivec3 o = c + pc.moved;
+    if (pc.fresh == 0u && all(greaterThanEqual(o, ivec3(0))) && all(lessThan(o, dim))) v = texelFetch(tex3d[pc.old], o, 0).r;
+    else {
+      for (int i = 0; i < 8; i++) v += full(mid + (vec3(i & 1, (i >> 1) & 1, i >> 2) - 0.5) * 0.5 * pc.air.cell) ? 0.125 : 0.0;
+      v = v >= 0.5 ? 1.0 : 0.0;
+    }
+  }
+  imageStore(img3d[pc.dst], c, vec4(v));
+}

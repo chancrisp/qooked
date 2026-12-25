@@ -74,6 +74,7 @@ fn Effects.gore_splat(mut e: Effects, b: model.Bsp, g: q.Gore, time: f64) {
 
 /// Somebody was torn apart: the room around gets its share at once, the rest flies.
 fn Effects.gore_burst(mut e: Effects, b: model.Bsp, g: q.Gore, time: f64) {
+    e.puff(AirSource { a: g.org.add(q.v3(0.0, 0.0, -12.0)), b: g.org.ma(14.0, g.dir), radius: 17.0, push: 120.0, add: [0.0, 0.0, 0.0, 1.3], vel: g.dir.scale(110.0).add(q.v3(0.0, 0.0, 60.0)), drag: 0.6, seed: e.saw_seed() })
     // What was the middle of him.
     e.gore_pool(b, q.Gore { kind: .Pool, org: g.org.ma(10.0, g.dir), size: 27.0 }, time)
     for i in 0u32..34 {
@@ -110,6 +111,7 @@ fn Effects.gore_slice(mut e: Effects, b: model.Bsp, g: q.Gore, time: f64) {
     way = if way.length() > 0.1 { way.unit() } else { g.dir.cross(if std.f32.abs(g.dir.z) < 0.9 { q.v3(0.0, 0.0, 1.0) } else { q.v3(1.0, 0.0, 0.0) }).unit() }
     let side: q.Vec3 = g.dir.cross(way)
     let much: f32 = std.f32.clamp(g.size / 14.0, 0.25, 1.3)
+    e.puff(AirSource { a: g.org.ma(-0.5 * g.size, way), b: g.org.ma(1.4 * g.size, way), radius: 5.0 + 5.0 * much, push: 40.0, add: [0.0, 0.0, 0.0, 0.85 * much], vel: way.scale(150.0), drag: 0.6, seed: e.saw_seed() })
     for _ in 0..(230.0 * much).to_u32() {
         let r: u32 = e.saw_seed()
         // Most of it with the blade, some all around.
@@ -156,6 +158,7 @@ priv const SLICE_REACH: f32 = 230.0
 /// One frame of a stump that pumps.
 fn Effects.gore_spurt(mut e: Effects, g: q.Gore, dt: f32) {
     if dt <= 0.0 { return }
+    e.blood_mist(g.org, g.dir.scale(0.6), 2.4 * dt * g.size, 5.0, e.saw_seed())
     for _ in 0..e.saw_some(330.0 * g.size, dt) {
         let r: u32 = e.saw_seed()
         let v: q.Vec3 = g.dir.scale(0.55 + 0.6 * fx_rnd(r, 1)).add(fx_ball(r, 2).scale(24.0))

@@ -16,6 +16,10 @@ PUSH(uint share; uint rays;)
 #include "rays.glsl"
 #include "direct.glsl"
 #include "direct_rays.glsl"
+#ifdef RAYS
+#include "air_data.glsl"
+#include "air.glsl"
+#endif
 
 vec3 sum_diff, sum_spec;
 float sum_lum, sum_change;
@@ -90,7 +94,11 @@ void main() {
       lamp_on(l, p, f0, diff, spec, L, d);
       vec4 part = vec4(diff, luminance(spec)) / max(sums, vec4(1e-12));
       float chance = dot(mixing, part);
-      if (chance > 0.0) share += part / chance * arrives(l, p, L, d, v.zw);
+      if (chance <= 0.0) continue;
+      float gets = arrives(l, p, L, d, v.zw);
+      // Smoke throws a soft shadow. What burns lights the room through its own.
+      if (gets > 0.0 && F.air != 0ul && l.kind != LIGHT_OWN) gets *= air_shade(p.pos, L, l.kind == LIGHT_SUN ? 1e4 : d - 48.0, v.z);
+      share += part / chance * gets;
     }
     share = mix(vec4(1), share / float(pc.rays), greaterThan(sums, vec4(0)));
   }

@@ -1,0 +1,263 @@
+// Fire that has a shape: the flames of torches and the flash of guns (fx_blaze.frag). The models of the game bring paper flames along, pieces
+// painted with nothing but glowing colours. With r_smoke 1 those stay away (geometry_models.blood) and tell where real ones belong.
+namespace render
+
+/// A shot: `dir` where the gun points, `size` its reach, `glow` seconds since it went off, `life` 1 new .. 0 gone, `a` SHOT_*.
+pub const FX_SHOT: u32 = 36
+/// A standing flame: `pos` its middle, `dir` from foot to tip, `glow` half its width, `size` the ball that holds it.
+pub const FX_FLAME: u32 = 37
+
+/// What fires, as fx_blaze.frag counts.
+pub const SHOT_SHOTGUN: u32 = 1
+pub const SHOT_SUPER: u32 = 2
+pub const SHOT_NAILS: u32 = 3
+pub const SHOT_SUPERNAILS: u32 = 4
+pub const SHOT_GRENADE: u32 = 5
+pub const SHOT_ROCKET: u32 = 6
+
+/// The paper flames of a model.
+pub struct PaperFire {
+    pub known: bool = false
+    /// They are replaced: it is a gun or a torch.
+    pub used: bool = false
+    /// For each triangle: does it belong to one?
+    pub tris: Vec<bool> = []
+    /// Corners of each connected piece, the large ones only.
+    pub pieces: Vec<Vec<u32>> = []
+}
+
+/// Pieces of a model whose every triangle has a colour that glows (224 to 254), and whether this model's are to be replaced.
+pub fn paper_fire(a: model.Alias) -> PaperFire {
+    let out: PaperFire = PaperFire { known: true }
+    let name: str = std.text.ascii_lower_str(std.path.file_name(a.name) ?? a.name)
+    let gun: bool = name.starts_with("v_") && !name.starts_with("v_axe") && !name.starts_with("v_saw") && !name.starts_with("v_light")
+    let torch: bool = name.starts_with("flame")
+    if !gun && !torch || a.skins.is_empty() || a.skins[0].pics.is_empty() || a.skin_w == 0 || a.skin_h == 0 { return out }
+    let n: u64 = a.numverts.to_u64()
+    let root: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n { root.push(i.to_u32()) }
+    for t in a.tris {
+        for k in 1..3u64 {
+            let x: u32 = root_of(mut root, t[0])
+            let y: u32 = root_of(mut root, t[k])
+            if x != y { root[y] = x }
+        }
+    }
+    // A piece with one dull triangle is no flame.
+    let dull: Vec<bool> = Vec.filled(n, false)
+    let count: Vec<u32> = Vec.filled(n, 0)
+    let skin: view Vec<u8> = a.skins[0].pics[0]
+    for i in 0..a.tris.len() {
+        let t: [u32; 3] = a.tris[i]
+        let r: u32 = root_of(mut root, t[0])
+        count[r] += 1
+        let s: i32 = 0
+        let v: i32 = 0
+        for k in 0..3u64 {
+            s += a.st[t[k]][0] + (if !a.tri_front[i] && a.onseam[t[k]] { (a.skin_w / 2).to_i32() } else { 0 })
+            v += a.st[t[k]][1]
+        }
+        let x: u64 = std.num.clamp(s / 3, 0, a.skin_w.to_i32() - 1).to_u64()
+        let y: u64 = std.num.clamp(v / 3, 0, a.skin_h.to_i32() - 1).to_u64()
+        let at: u64 = y * a.skin_w.to_u64() + x
+        let c: u8 = if at < skin.len() { skin[at] } else { 0 }
+        if c < 224 || c == 255 { dull[r] = true }
+    }
+    for t in a.tris { out.tris.push(!dull[root_of(mut root, t[0])]) }
+    for i in 0..n {
+        if root[i] != i.to_u32() || dull[i] || count[i] < 10 { continue }
+        let piece: Vec<u32> = []
+        for v in 0..n { if root_of(mut root, v.to_u32()) == i.to_u32() { piece.push(v.to_u32()) } }
+        out.pieces.push(piece)
+    }
+    out.used = !out.pieces.is_empty()
+    out
+}
+priv fn root_of(mut root: Vec<u32>, i: u32) -> u32 {
+    let at: u32 = i
+    while root[at] != at {
+        root[at] = root[root[at]]
+        at = root[at]
+    }
+    at
+}
+
+/// Box of a piece in a pose, in the space of the model.
+pub fn piece_box(a: model.Alias, piece: Vec<u32>, pose: u32) -> (q.Vec3, q.Vec3) {
+    let lo: q.Vec3 = q.v3(1e9, 1e9, 1e9)
+    let hi: q.Vec3 = q.v3(-1e9, -1e9, -1e9)
+    let first: u64 = (if pose < a.numposes { pose } else { 0 }).to_u64() * a.numverts.to_u64()
+    for v in piece {
+        let c: model.TriVert = a.poses[first + v.to_u64()]
+        let p: q.Vec3 = q.v3(c.x.to_f32(), c.y.to_f32(), c.z.to_f32()).mul(a.scale).add(a.scale_origin)
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+
+/// The end of a barrel in a pose: where its paper flame starts.
+pub fn barrel_end(a: model.Alias, piece: Vec<u32>, pose: u32) -> q.Vec3 {
+    let (lo, hi) = piece_box(a, piece, pose)
+    let first: u64 = (if pose < a.numposes { pose } else { 0 }).to_u64() * a.numverts.to_u64()
+    let sum: q.Vec3 = q.Vec3 {}
+    let n: f32 = 0.0
+    for v in piece {
+        let c: model.TriVert = a.poses[first + v.to_u64()]
+        let p: q.Vec3 = q.v3(c.x.to_f32(), c.y.to_f32(), c.z.to_f32()).mul(a.scale).add(a.scale_origin)
+        if p.x > lo.x + 1.0 + 0.1 * (hi.x - lo.x) { continue }
+        sum = sum.add(p)
+        n += 1.0
+    }
+    if n == 0.0 { lo } else { sum.scale(1.0 / n) }
+}
+
+/// How long a piece is in a pose, compared to its longest, 0..1. Flames that are not lit hide in the barrel.
+pub fn piece_lit(a: model.Alias, piece: Vec<u32>, pose: u32) -> f32 {
+    let most: f32 = 0.01
+    for p in 0..a.numposes {
+        let (lo, hi) = piece_box(a, piece, p)
+        most = std.f32.max(most, hi.sub(lo).length())
+    }
+    let (lo, hi) = piece_box(a, piece, pose)
+    hi.sub(lo).length() / most
+}
+
+/// What the renderer knows of a model's paper flames. Looks once.
+pub fn Effects.know_paper(mut e: Effects, models: model.Models, alias: u32) {
+    while e.paper.len() < models.alias.len() { e.paper.push(PaperFire {}) }
+    if !e.paper[alias].known { e.paper[alias] = paper_fire(models.alias[alias]) }
+}
+
+/// Which gun this is, 0 for one without fire.
+pub fn shot_of(name: str) -> u32 {
+    if name.ends_with("v_shot.mdl") { SHOT_SHOTGUN } else if name.ends_with("v_shot2.mdl") { SHOT_SUPER } else if name.ends_with("v_nail.mdl") { SHOT_NAILS }
+    else if name.ends_with("v_nail2.mdl") { SHOT_SUPERNAILS } else if name.ends_with("v_rock.mdl") { SHOT_GRENADE } else if name.ends_with("v_rock2.mdl") { SHOT_ROCKET } else { 0 }
+}
+/// How far the fire of a gun in the hands reaches.
+priv fn shot_reach(gun: u32) -> f32 { match gun { 1 => 15.0, 2 => 20.0, 3 => 10.0, 4 => 13.0, 5 => 15.0, _ => 21.0 } }
+
+/// The fire of the gun in the hands. False: this gun has none of its own, take the old one.
+fn Effects.gun_fire(mut e: Effects, models: model.Models, alias: u32, d: q.DrawEnt, f: FxFlash, k: f32, age: f32) -> bool {
+    let gun: u32 = shot_of(models.alias[alias].name)
+    if !e.smoky || gun == 0 { return false }
+    e.know_paper(models, alias)
+    let a: view model.Alias = models.alias[alias]
+    let ax: q.Axes = model_axes(d.angles)
+    let reach: f32 = shot_reach(gun)
+    let ends: Vec<q.Vec3> = []
+    // Guns with more than one barrel fire from the one whose paper flame is out.
+    let best: f32 = 0.0
+    for i in 0..e.paper[alias].pieces.len() { best = std.f32.max(best, piece_lit(a, e.paper[alias].pieces[i], f.pose)) }
+    for i in 0..e.paper[alias].pieces.len() {
+        if piece_lit(a, e.paper[alias].pieces[i], f.pose) < 0.7 * best { continue }
+        ends.push(barrel_end(a, e.paper[alias].pieces[i], d.pose_a).lerp(barrel_end(a, e.paper[alias].pieces[i], d.pose_b), d.lerp))
+    }
+    if ends.is_empty() { ends.push(farthest(a, d.pose_b)) }
+    for i in 0..ends.len() {
+        let at: q.Vec3 = in_world(d, ends[i])
+        let seed: u32 = fx_mix(f.seed, 60 + i.to_u32())
+        let size: f32 = reach / (if ends.len() > 1 { 1.25 } else { 1.0 })
+        e.items.push(FxItem { pos: at.ma(size * 0.32, ax.forward), dir: ax.forward, size, life: k, color: q.v3(1.0, 0.92, 0.80), glow: age, kind: FX_SHOT, seed, a: gun })
+        e.items.push(FxItem { pos: at.ma(3.0, ax.forward), size: reach * 1.9, color: q.v3(1.0, 0.50, 0.18), glow: 0.42 * k, kind: FX_GLOW, seed })
+        if age <= e.dt + 0.001 { e.gun_smoke(at, ax.forward, gun, seed) }
+    }
+    true
+}
+
+/// What a shot leaves in the air, once for each.
+fn Effects.gun_smoke(mut e: Effects, at: q.Vec3, ahead: q.Vec3, gun: u32, seed: u32) {
+    let (much, wide, fast): (f32, f32, f32) = match gun {
+        1 => (1.0, 7.0, 210.0)
+        2 => (1.5, 9.0, 250.0)
+        3 => (0.30, 5.0, 120.0)
+        4 => (0.40, 6.0, 130.0)
+        5 => (1.4, 8.0, 150.0)
+        _ => (1.9, 11.0, 90.0)
+    }
+    e.puff(AirSource { a: at.ma(6.0, ahead), b: at.ma(18.0 + fast * 0.05, ahead), radius: wide, add: [0.10 * much, 0.85 * much, 0.10 * much, 0.0], vel: ahead.scale(fast), drag: 0.85, seed })
+    if gun == SHOT_ROCKET || gun == SHOT_SUPER { e.puff(AirSource { a: at, b: at, radius: 26.0, push: 90.0, seed }) }
+    // Sparks of powder that still burns.
+    let n: u32 = match gun { 1 => 7, 2 => 13, 3 => 1, 4 => 2, 5 => 5, _ => 12 }
+    for i in 0..n {
+        let r: u32 = fx_mix(seed, 300 + i)
+        let v: q.Vec3 = ahead.scale(200.0 + 420.0 * fx_rnd(r, 1)).add(fx_ball(r, 2).scale(90.0))
+        e.saw_put(SawBit { item: FxItem { pos: at.ma(2.0, ahead), dir: v, size: 0.09 + 0.10 * fx_rnd(r, 5), glow: 9.0 + 12.0 * fx_rnd(r, 6), kind: FX_SAW_SPARK, seed: r }, lasts: 0.08 + 0.22 * fx_rnd(r, 7), falls: 300.0, drag: 3.0, hits: 1 })
+    }
+}
+
+/// A barrel that has just fired breathes for a second.
+fn Effects.gun_breath(mut e: Effects, at: q.Vec3, ahead: q.Vec3, gun: u32, since: f32) {
+    if e.dt <= 0.0 || since < 0.05 || since > 1.3 { return }
+    let k: f32 = 1.0 - since / 1.3
+    let much: f32 = match gun { 1 => 1.0, 2 => 1.4, 3 => 0.8, 4 => 1.0, 5 => 1.1, _ => 1.3 }
+    for _ in 0..e.saw_some(34.0 * k * much, e.dt) {
+        let r: u32 = e.saw_seed()
+        let v: q.Vec3 = ahead.scale(9.0 + 10.0 * fx_rnd(r, 1)).add(q.v3(0.0, 0.0, 14.0 + 12.0 * fx_rnd(r, 2))).add(fx_ball(r, 3).scale(4.0))
+        e.saw_put(SawBit { item: FxItem { pos: at.add(fx_ball(r, 6).scale(0.4)), dir: v, size: 0.35 + 0.35 * fx_rnd(r, 9), color: q.v3(0.30, 0.29, 0.28), kind: FX_SAW_PUFF, seed: r, a: bits(0.05 + 0.09 * k) }, lasts: 0.45 + 0.5 * fx_rnd(r, 10), falls: -26.0, drag: 1.6, grows: 5.5 })
+    }
+}
+
+/// The shot of somebody else: a grunt, an ogre, another player.
+fn Effects.other_fire(mut e: Effects, a: model.Alias, d: q.DrawEnt, f: FxFlash, k: f32, age: f32) -> bool {
+    if !e.smoky || a.name.ends_with("shambler.mdl") || a.name.ends_with("wizard.mdl") || a.name.ends_with("shalrath.mdl") { return false }
+    let ax: q.Axes = model_axes(d.angles)
+    let at: q.Vec3 = in_world(d, f.at)
+    let laser: bool = a.name.ends_with("enforcer.mdl")
+    let gun: u32 = if laser { SHOT_NAILS } else { SHOT_SHOTGUN }
+    let size: f32 = if laser { 17.0 } else { 25.0 }
+    e.items.push(FxItem { pos: at.ma(size * 0.32, ax.forward), dir: ax.forward, size, life: k, color: if laser { q.v3(1.0, 0.75, 0.5) } else { q.v3(1.0, 0.92, 0.80) }, glow: age, kind: FX_SHOT, seed: f.seed, a: gun })
+    e.items.push(FxItem { pos: at.ma(3.0, ax.forward), size: 46.0, color: q.v3(1.0, 0.50, 0.18), glow: 0.6 * k, kind: FX_GLOW, seed: f.seed })
+    if age <= e.dt + 0.001 && !laser { e.gun_smoke(at, ax.forward, gun, f.seed) }
+    true
+}
+
+// --- Torches ---------------------------------------------------------------------------------------------------------------------
+
+/// Farther away than this a flame has no embers and heats no air.
+priv const FLAME_NEAR: f32 = 700.0
+
+/// The flame of a torch, in the place and size of its paper one. False: this model has none.
+fn Effects.add_flame(mut e: Effects, models: model.Models, alias: u32, d: q.DrawEnt, sc: q.Scene) -> bool {
+    let a: view model.Alias = models.alias[alias]
+    if !e.smoky || !a.name.contains("flame") { return false }
+    e.know_paper(models, alias)
+    if !e.paper[alias].used { return false }
+    // The mean of all poses that take turns: the flame moves by itself.
+    let first: u32 = 0
+    let n: u32 = 1
+    for f in a.frames { if d.pose_a >= f.firstpose && d.pose_a < f.firstpose + f.numposes { first = f.firstpose; n = f.numposes } }
+    let lo: q.Vec3 = q.Vec3 {}
+    let hi: q.Vec3 = q.Vec3 {}
+    for p in first..first + n {
+        let (x, y) = piece_box(a, e.paper[alias].pieces[0], p)
+        lo = lo.add(x)
+        hi = hi.add(y)
+    }
+    lo = lo.scale(1.0 / n.to_f32())
+    hi = hi.scale(1.0 / n.to_f32())
+    let tall: f32 = std.f32.clamp((hi.z - lo.z) * 1.22, 4.0, 160.0) * d.scale
+    let wide: f32 = std.f32.clamp(0.25 * (hi.x - lo.x + hi.y - lo.y) * 1.18, 1.0, 40.0) * d.scale
+    let foot: q.Vec3 = in_world(d, q.v3((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, lo.z + 0.04 * (hi.z - lo.z)))
+    let up: q.Vec3 = model_axes(d.angles).up
+    let seed: u32 = fx_mix(foot.x.to_bits() ^ foot.y.to_bits(), foot.z.to_bits())
+    let color: q.Vec3 = q.v3(1.0, 0.93, 0.80)
+    e.items.push(FxItem { pos: foot.ma(tall * 0.42, up), dir: up.scale(tall), size: tall * 0.86 + wide, color, glow: wide, kind: FX_FLAME, seed })
+    e.items.push(FxItem { pos: foot.ma(tall * 0.35, up), size: tall * 1.9, color: q.v3(1.0, 0.42, 0.12), glow: 0.16, kind: FX_GLOW, seed })
+    let far: f32 = foot.sub(sc.view.org).length()
+    if far > FLAME_NEAR { return true }
+    if far < 420.0 { e.items.push(FxItem { pos: foot.ma(tall * 1.25, up), size: wide * 1.6 + tall * 0.22, glow: 0.28 * (1.0 - far / 420.0), kind: FX_HEAT, seed, a: 1 }) }
+    // Embers rise in turn, each for a second or two.
+    for i in 0u32..5 {
+        let lasts: f64 = 1.1 + 1.3 * fx_rnd(seed, 80 + i).to_f64()
+        let turn: f64 = sc.time / lasts + fx_rnd(seed, 90 + i).to_f64()
+        let round: u32 = (turn - std.f64.floor(turn / 65536.0) * 65536.0).to_u32()
+        let k: f32 = (turn - std.f64.floor(turn)).to_f32()
+        let s: u32 = fx_mix(fx_mix(seed, i), round)
+        if fx_rnd(s, 1) < 0.35 { continue }
+        let sway: q.Vec3 = q.v3(std.f32.sin(6.0 * k + 6.0 * fx_rnd(s, 2)), std.f32.cos(5.0 * k + 6.0 * fx_rnd(s, 3)), 0.0).scale(0.5 * wide * (0.4 + 1.4 * k))
+        let at: q.Vec3 = foot.ma(tall * (0.5 + (0.9 + 0.9 * fx_rnd(s, 4)) * k), up).add(sway)
+        e.items.push(FxItem { pos: at, dir: up.scale(tall * 0.8).add(sway.scale(2.0)), size: 0.10 + 0.007 * tall, life: 1.0 - k, glow: 8.0 * (1.0 - k) * (0.5 + 0.5 * fx_rnd(s, 5)), kind: FX_SAW_SPARK, seed: s })
+    }
+    true
+}

@@ -190,6 +190,7 @@ priv fn Effects.read_particles(mut e: Effects, b: model.Bsp, sc: q.Scene) {
         let mid: q.Vec3 = h.at.scale(1.0 / h.n)
         let seed: u32 = fx_mix(mid.x.to_bits(), mid.y.to_bits() ^ mid.z.to_bits())
         if h.blood {
+            if h.n >= 3.0 { e.blood_mist(mid, h.vel.scale(1.0 / h.n).add(h.vel.unit().scale(45.0)), std.f32.min(0.08 + 0.010 * h.n, 0.38), 6.0, seed) }
             // Trails of gibs come drop by drop and leave small spots, a hit sprays.
             if h.n < 3.0 {
                 if fx_rnd(seed, 5) < 0.12 {
@@ -209,6 +210,7 @@ priv fn Effects.read_particles(mut e: Effects, b: model.Bsp, sc: q.Scene) {
                 let s: u32 = fx_mix(seed, i)
                 let off: q.Vec3 = if holes == 1 { q.Vec3 {} } else { q.v3(fx_rnd(s, 1) - 0.5, fx_rnd(s, 2) - 0.5, fx_rnd(s, 3) - 0.5).scale(18.0) }
                 e.want_mark(mid.add(off), MARK_HOLE, 2.6 + 1.2 * fx_rnd(s, 4), 18.0)
+                e.hit_dust(mid.add(off), h.n / holes.to_f32(), s)
             }
         }
     }

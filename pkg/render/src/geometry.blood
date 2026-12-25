@@ -8,6 +8,8 @@ pub const NEAR: f32 = 1.0
 pub struct Geometry {
     /// Rays are possible on this card.
     pub trace: bool = false
+    /// r_smoke: the paper flames of torches and guns are not drawn, others burn in their place.
+    pub real_fire: bool = false
     pub verts: Table = Table { stride: 32 }
     pub indices: Table = Table {}
     pub faces: Table = Table { stride: 80 }

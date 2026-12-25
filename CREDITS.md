@@ -46,6 +46,7 @@ Ideas came from these papers and talks:
 - Timothy Lottes, "FXAA" (2009); John Hable's film curve of Uncharted 2 (2010)
 - Robert Ulichney, "The void-and-cluster method for dither array generation" (1993); Martin Roberts, "The Unreasonable Effectiveness of Quasirandom Sequences" (2018), for the sequence R4
 - Melissa O'Neill, "PCG" (2014), in the form of Mark Jarzynski and Marc Olano, "Hash Functions for GPU Rendering" (2020); Ken Perlin, "Improving Noise" (2002)
+- Jos Stam, "Stable Fluids" (1999); Ronald Fedkiw, Jos Stam and Henrik Wann Jensen, "Visual Simulation of Smoke" (2001); Fabrice Neyret, "Advected Textures" (2003), for smoke that moves
 - Tom Duff and others, "Building an Orthonormal Basis, Revisited" (2017)
 - L. G. Henyey and J. L. Greenstein, "Diffuse radiation in the galaxy" (1941), for light in mist
 - Greg Ward, "Real Pixels", Graphics Gems II (1991), and the notes of Radiance on its file format `.hdr`

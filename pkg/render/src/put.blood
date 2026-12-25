@@ -10,6 +10,9 @@ pub extern service Pod {
     fn lights(buf: u32, at: u64, data: [Light], stride: u32) -> u32 = "qvk_buf_put_pod"
     fn frame(buf: u32, at: u64, data: [FrameData], stride: u32) -> u32 = "qvk_buf_put_pod"
     fn fx(buf: u32, at: u64, data: [FxItem], stride: u32) -> u32 = "qvk_buf_put_pod"
+    fn air(buf: u32, at: u64, data: [AirHead], stride: u32) -> u32 = "qvk_buf_put_pod"
+    fn air_sources(buf: u32, at: u64, data: [AirSource], stride: u32) -> u32 = "qvk_buf_put_pod"
+    fn air_boxes(buf: u32, at: u64, data: [AirBox], stride: u32) -> u32 = "qvk_buf_put_pod"
 }
 
 /// `at` counts elements, not bytes.
@@ -29,4 +32,7 @@ test "the structs have the sizes that the shaders expect" {
     assert std.mem.size_of<Light>() == 64
     assert std.mem.size_of<Images>() == 100
     assert std.mem.size_of<FxItem>() == 64
+    assert std.mem.size_of<AirHead>() == 96
+    assert std.mem.size_of<AirSource>() == 80
+    assert std.mem.size_of<AirBox>() == 32
 }

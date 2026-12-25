@@ -199,6 +199,7 @@ Fewer pixels does not mean a small picture: the missing ones come from the frame
 | `r_slimealpha` | 0 | the same for slime alone; 0 and 1 are like water |
 | `r_waterwarp` | 1 | the picture sways under water |
 | `r_particles`, `r_particle_scale` | 1 | sparks, smoke and blood, and how many of them |
+| `r_smoke` | 1 | smoke, fire and dust that move as air does, flames at guns and torches, embers over lava. Costs time only while something smokes; 0 is as it was in 0.2 |
 | `r_decals` | 1 | burns, bullet holes and blood on the walls |
 | `r_gore` | 1 | they stay until the level ends, pools grow under the dead, and what is torn apart paints the room; 0 takes them away after 30 seconds. 2,048 marks fit, then the oldest fade. A saved game starts with clean walls |
 | `r_lerpmodels`, `r_lerpmove` | 1 | monsters move smoothly; 0 is jerky as in 1996 |

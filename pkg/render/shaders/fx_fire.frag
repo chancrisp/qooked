@@ -63,6 +63,8 @@ void main() {
     float thick = mix(0.085, 0.030, smoothstep(0.1, 0.7, age)) * (1.0 - smoothstep(0.45, 1.25, age));
     float hot = smoothstep(0.25, 0.7, heat);
     float a = 1.0 - exp(-body * thick * dt * mix(1.0, 1.35, hot));
+    // The air has smoke of its own then (air.blood): only the flame is ours.
+    if (p.a == 1u) { a *= smoothstep(0.10, 0.45, heat) * smoothstep(0.55, 0.25, age); smoke = vec3(0); }
     vec3 c = smoke + fire;
     if (t > front) a *= 1.0 - front_cover(px);
     a *= clamp((t1 - t) / 6.0 + 0.15, 0.0, 1.0) * smoothstep(2.0, 22.0, t);

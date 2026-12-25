@@ -38,7 +38,7 @@ void main() {
     // A ball seen from nearby covers more than its middle's plane: move the quad towards the eye.
     vec3 to = p.pos - F.eye;
     float d = length(to);
-    if (p.kind == FX_BOOM || p.kind == FX_AURA) {
+    if (p.kind == FX_BOOM || p.kind == FX_AURA || p.kind == FX_SHOT || p.kind == FX_FLAME) {
       if (d < p.size * 1.5) {
         pos = F.eye + (F.fwd + F.right * F.tan_x * (c.x * 1.05 - F.shift.x) - F.up * F.tan_y * (c.y * 1.05 - F.shift.y)) * 2.0;
       } else {
@@ -56,6 +56,16 @@ void main() {
   o_z = dot(pos - F.eye, F.fwd);
   o_air = fx_fog(mid);
   o_light = p.kind == FX_PICTURE || p.kind == FX_BUBBLE || p.kind == FX_BOOM ? fx_light(mid, p.b, p.kind == FX_BOOM ? p.size * 0.8 : 0.0) : vec3(0);
+  if (p.kind == FX_FLAME && F.air != 0ul) {        // the wind of an explosion nearby
+    vec3 v = vec3(0);
+    for (int i = 0; i < 4; i++) {                  // its foot stands in a corner without wind
+      vec3 u = (p.pos + p.dir * 0.7 * float(i) - AirRef(F.air).org) / (AirRef(F.air).cell * vec3(AirRef(F.air).dim));
+      vec3 s = all(greaterThan(u, vec3(0))) && all(lessThan(u, vec3(1))) ? textureLod(S3D(AirRef(F.air).vel, LINEAR_CLAMP), u, 0.0).xyz : vec3(0);
+      if (dot(s, s) > dot(v, v)) v = s;
+    }
+    float l = length(v);
+    o_light = v / max(l, 1.0) * length(p.dir) * 1.25 * (1.0 - exp(-l / 60.0));
+  }
   // Along a beam all its halos lie over each other: weaker there, so that they do not add up to a white ball before the gun.
   if (p.kind == FX_HALO) o_light = vec3(mix(0.10, 1.0, length(cross(normalize(mid - F.eye), normalize(p.dir)))));
 }
