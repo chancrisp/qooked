@@ -1,0 +1,32 @@
+// Doors of our own game program that LibreQuake's lets crash.
+namespace host
+
+/// The secret doors that a shot opens.
+fn shot_doors(g: Game) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let opens: u32 = g.sv.vm.function("fd_secret_use") ?? 0
+    for e in 1..g.sv.vm.num_edicts {
+        if !g.sv.vm.free[e.to_u64()] && g.sv.vm.u(e, progs.E_USE) == opens && g.sv.vm.f(e, progs.E_TAKEDAMAGE) != 0.0 { out.push(e) }
+    }
+    out
+}
+
+test "a secret door opens under any blow, also one that takes more than its 10000 of health" {
+    provide { std.sys.Host } {
+        for blow in [20.0f32, 28000.0] {
+            let g: Game = saw_game(["lq_e1m4"], [], "map lq_e1m4")?
+            let doors: Vec<u32> = shot_doors(g)
+            assert !doors.is_empty()
+            for d in doors {
+                let shut: q.Vec3 = g.sv.vm.v(d, progs.E_ORIGIN)
+                // T_Damage (the door, the player, the player, blow)
+                g.sv.vm.set_gu(progs.OFS_PARM0, d)
+                for at in [3u32, 6] { g.sv.vm.set_gu(progs.OFS_PARM0 + at, 1) }
+                g.sv.vm.set_gf(progs.OFS_PARM0 + 9, blow)
+                run_function(mut g, "T_Damage", 1)
+                let _ = frames(mut g, 60, false)
+                assert g.errors == 0 && g.sv.active && g.sv.vm.v(d, progs.E_ORIGIN) != shut
+            }
+        }
+    }
+}

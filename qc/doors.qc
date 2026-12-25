@@ -828,6 +828,7 @@ void () func_door_secret =
 		self.health = 10000;
 		self.takedamage = DAMAGE_YES;
 		self.th_pain = (void(entity attacker, float damage)) fd_secret_use;
+		self.th_die = fd_secret_use; // QOOKED: as in fd_secret_done, or a blow above 10000 ends the game
 	}
 
 	self.oldorigin = self.origin;

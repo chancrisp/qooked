@@ -13,6 +13,10 @@ What changed, for people who play Qooked and for those who build on it. The form
 - The chainsaw cuts in two whom it kills, along the way you swing it: across, from top to bottom, or only the head. Both parts fall, slide and bleed, and can be cut again, as can bodies that died of other weapons. Options, Game, "Cut bodies".
 - "Classic look" turns all five off. Monsters, weapons and damage are as they were.
 
+### Fixed
+
+- A lightning gun fired under water with Quad Damage beside a secret door no longer ends the game with "Program error". The mistake was LibreQuake's.
+
 ## [0.2.0] - 2026-12-24
 
 You have a body now, and the menu fits large screens. Settings and saved games of 0.1.0 go on working.
