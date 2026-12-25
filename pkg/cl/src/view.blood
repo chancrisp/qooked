@@ -13,6 +13,7 @@ pub struct ViewState {
     pub looks: Vec<Look> = []
     pub looks_serial: u64 = 0
     pub saw: SawState = SawState {}
+    pub gore: Carnage = Carnage {}
 
     /// r_refdef: the eye and the weapon. They stay while the game is paused.
     pub org: q.Vec3 = q.Vec3 {}
@@ -144,6 +145,7 @@ pub fn damage(mut cx: q.Ctx, mut c: Client, armor: i32, blood: i32, from: q.Vec3
     c.v.dmg_pitch = count * dir.dot(axes.forward) * cx.cv.f(.VKickpitch)
     c.v.dmg_time = cx.cv.f(.VKicktime)
     c.v.dmg_hurt = std.f32.clamp(count / 50.0, 0.2, 1.0)
+    feel(mut c, 0.35 + 0.65 * c.v.dmg_hurt, 0.25 + 0.5 * c.v.dmg_hurt, 0.12 + 0.2 * c.v.dmg_hurt.to_f64())
 }
 
 /// V_BonusFlash_f: something was picked up.
@@ -327,7 +329,7 @@ priv fn player_view(mut cx: q.Ctx, mut c: Client) {
         c.viewent.lerpflags &= 0xffff_ffff - LERP_FINISH
     }
     gun_kick(cx, mut c)
-    c.v.angles = c.v.angles.add(c.v.saw.shake)
+    c.v.angles = c.v.angles.add(c.v.saw.shake).add(c.v.gore.shake)
 
     // Stairs: the eye climbs at 80 units per second and stays at most 12 below.
     if !c.v.noclip && c.st.onground && e.origin.z - c.v.oldz > 0.0 {

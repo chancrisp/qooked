@@ -20,6 +20,7 @@ You start every game with it. It shares key 1 with the axe: press 1 to take the 
 | --- | --- |
 | `v_sawshake 1` | How much the view shakes while the saw bites, 0 to 1. At 1 it is half a degree at the most. 0 if it makes you sick. |
 | `r_decals 0` | No cuts, burns or blood on walls. |
+| `r_gore 0` | Cuts, burns and blood go away after 30 seconds. |
 | `saw_away 1` | Nobody starts with the saw, for a server or a single game that shall play as in 1996. Set it before the map starts: `set saw_away 1`. |
 
 ## In multiplayer

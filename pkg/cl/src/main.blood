@@ -270,6 +270,7 @@ fn entity_effects(mut cx: q.Ctx, mut c: Client, i: u64) {
     let key: i32 = i.to_i32()
     if effects & q.EF_BRIGHTFIELD != 0 { entity_particles(mut cx, mut c, org) }
     if effects & q.EF_MUZZLEFLASH != 0 {
+        if key == c.st.viewentity { own_shot(mut c) }
         let at: u64 = alloc_light(mut c, key)
         let dir: q.Vec3 = q.angle_vectors(c.ents[i].angles).forward
         let more: i32 = cx.rng.next() & 31

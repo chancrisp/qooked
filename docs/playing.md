@@ -200,6 +200,7 @@ Fewer pixels does not mean a small picture: the missing ones come from the frame
 | `r_waterwarp` | 1 | the picture sways under water |
 | `r_particles`, `r_particle_scale` | 1 | sparks, smoke and blood, and how many of them |
 | `r_decals` | 1 | burns, bullet holes and blood on the walls |
+| `r_gore` | 1 | they stay until the level ends, pools grow under the dead, and what is torn apart paints the room; 0 takes them away after 30 seconds. 2,048 marks fit, then the oldest fade. A saved game starts with clean walls |
 | `r_lerpmodels`, `r_lerpmove` | 1 | monsters move smoothly; 0 is jerky as in 1996 |
 | `r_dynamic` | 1 | explosions and muzzle flashes light the room |
 | `r_reference` | 0 | for still pictures: 1 follows the light along all its ways and gathers it while nothing moves and no lamp flickers (`pause` helps). Needs ray tracing, is slow |
@@ -260,6 +261,8 @@ For HDR on Linux you need a Wayland desktop with HDR turned on in its settings, 
 | `cl_bob` | 0.02 | how much the view sways while you walk |
 | `cl_rollangle` | 2.0 | how far you lean when you step sideways |
 | `v_gunkick` | 2 | how the view jumps when you shoot: 0 off, 1 classic, 2 smooth |
+| `v_shake` | 1 | how much the view shakes near an explosion, 0 to 1. Your aim stays where it is |
+| `cl_killfreeze` | 1 | playing alone: time stands still for a twentieth of a second when a monster is torn apart |
 | `v_sawshake` | 1 | how much it shakes while the chainsaw bites: from 0, if it makes you sick, to 1 |
 | `gl_polyblend` | 1 | tints the view for damage, items and water |
 | `chase_active` | 0 | 1 shows you from behind |
@@ -280,6 +283,7 @@ For HDR on Linux you need a Wayland desktop with HDR turned on in its settings, 
 | `joy_deadzone_look`, `joy_deadzone_move` | 0.175 | how far a stick moves before it counts |
 | `joy_deadzone_trigger` | 0.2 | how far a trigger must go before it counts, for one that is worn |
 | `joy_outer_threshold_look`, `joy_outer_threshold_move` | 0.02 | the edge of the stick that counts as full |
+| `joy_rumble` | 1 | how strongly the gamepad shakes with shots, hits, explosions and the chainsaw, 0 to 1. It is silent while you use mouse and keyboard |
 | `joy_exponent`, `joy_exponent_move` | 2 | higher values make small movements finer |
 | `joy_invert`, `joy_swapmovelook` | 0 | turn up and down around, swap the sticks |
 

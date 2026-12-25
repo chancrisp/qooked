@@ -66,6 +66,8 @@ pub struct Menu {
     episode: i32 = 0
     level: i32 = 0
     level_name: str = ""
+    /// What the settings of CARNAGE were before "Classic look" turned them off.
+    kept: Vec<str> = []
 }
 
 /// M_DrawTextBox reads these; the names of the four quit messages of id's WinQuake are in `quit_text`.

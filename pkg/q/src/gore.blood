@@ -1,0 +1,22 @@
+// What a fight leaves behind, as the client tells the renderer (pkg/cl/src/carnage.blood, pkg/render/src/effects_gore.blood).
+namespace q
+
+@repr(u32) @derive(Copy, Eq, Show, std.EnumTag)
+pub enum GoreKind {
+    /// A body came to rest: a pool grows on the floor below `org`.
+    Pool
+    /// A piece of meat flew in the direction `dir` and hit something near `org`.
+    Splat
+    /// Somebody was torn apart at `org`. `dir` leads away from whoever did it, or is zero.
+    Torn
+}
+
+/// Something that happened since the last frame.
+@derive(Copy)
+pub struct Gore {
+    pub kind: GoreKind
+    pub org: Vec3
+    pub dir: Vec3 = Vec3 {}
+    /// Half the width of the mark in units.
+    pub size: f32 = 0.0
+}

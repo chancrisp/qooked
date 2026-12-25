@@ -3,6 +3,9 @@ namespace host
 
 /// The server runs at about this rate when the picture is faster (host_netinterval), because its physics depend on it.
 const NET_INTERVAL: f64 = 1.0 / 72.0
+/// cl_killfreeze: so long the world stands still, and the least time from one stop to the next.
+const HOLD: f64 = 0.05
+const HOLD_AGAIN: f64 = 1.0 / 3.0
 
 /// Host_Frame: `dt` is the time since the last call in seconds. False if it is too early for a frame (host_maxfps); then nothing
 /// has changed.
@@ -24,6 +27,7 @@ pub fn Game.frame(mut g: Game, dt: f64) -> bool {
         .Err(why) => g.stop(why)
     }
     if g.halted { return true }
+    g.stand_still()
     // Also a game whose quake.rc does not ask for config.cfg has its settings now. After a `wait` the rest of the files is still to come.
     if g.dedicated || g.cx.cmd.text.is_empty() { g.settled = true }
     g.show()
@@ -45,7 +49,24 @@ priv fn Game.filter_time(mut g: Game, dt: f64) -> bool {
     let past: f64 = g.cx.realtime - g.oldrealtime
     g.oldrealtime = g.cx.realtime
     g.cx.frametime = g.scaled(past)
+    g.cx.stands = 0.0
+    if g.hold > 0.0 {
+        g.hold -= past
+        g.cx.stands = g.cx.frametime
+        // Where the server runs with every picture it needs a step, and gets the smallest.
+        g.cx.frametime = if g.apart() { 0.0 } else { 0.001 }
+    }
     true
+}
+/// Somebody was torn apart in this frame. The world then stands for a moment, if it belongs to this player alone; he may go on looking
+/// around, and sounds go on.
+fn Game.stand_still(mut g: Game) {
+    // Asked in any case, or an old one would count later.
+    if !cl.take_torn(mut g.cl) || g.exact || g.dedicated || !g.cx.cv.on(.ClKillfreeze) { return }
+    if !g.sv.active || g.sv.maxclients > 1 || g.cl.cls.playing || g.cl.cls.signon != 4 || g.cl.st.stats[q.STAT_HEALTH.to_u64()] <= 0 { return }
+    if g.held_at >= 0.0 && g.cx.realtime - g.held_at < HOLD_AGAIN { return }
+    g.hold = HOLD
+    g.held_at = g.cx.realtime
 }
 priv fn Game.scaled(g: Game, past: f64) -> f64 {
     if g.cx.cv.f(.HostTimescale) > 0.0 { return past * g.cx.cv.f(.HostTimescale).to_f64() }

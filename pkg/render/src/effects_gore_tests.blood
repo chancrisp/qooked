@@ -1,0 +1,154 @@
+// Pools, splats and bursts on the real map lq_e1m1: the first fight stands at 173 -471 217, above a floor and below a ceiling.
+namespace render
+
+const FIGHT: q.Vec3 = q.Vec3 { x: 440.0, y: -471.0, z: 190.0 }
+
+fn gore_rig() -> (Effects, model.Models, q.Scene) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (m, _): (model.Models, u64) = fx_map()?
+    let e: Effects = Effects {}
+    e.marks_stay(true)
+    (e, m, q.Scene { world: .Some(map_model(m)), time: 10.0, dt: 0.0 })
+}
+/// The model that is a map: fx_map loads nothing else before it.
+fn map_model(m: model.Models) -> u32 {
+    for i in 0..m.list.len() { if m.bsp_of(i.to_u32()).is_some() { return i.to_u32() } }
+    0
+}
+/// The floor and the ceiling of a place.
+fn gore_floor(m: model.Models, at: q.Vec3) -> f32 { let b: u64 = (m.bsp_of(map_model(m)) ?? 0).to_u64(); (trace_wall(m.bsps[b], at, at.add(q.v3(0.0, 0.0, -500.0))) ?? (at, at)).0.z }
+fn gore_roof(m: model.Models, at: q.Vec3) -> f32 { let b: u64 = (m.bsp_of(map_model(m)) ?? 0).to_u64(); (trace_wall(m.bsps[b], at, at.add(q.v3(0.0, 0.0, 500.0))) ?? (at, at)).0.z }
+
+test "a pool lies on the floor, and none hangs over a drop" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        let floor: f32 = gore_floor(m, FIGHT)
+        sc.gore.push(q.Gore { kind: .Pool, org: q.v3(FIGHT.x, FIGHT.y, floor + 24.0), size: 30.0 })
+        e.add_gore(m, sc)
+        assert e.marks.ring.len() == 1
+        let it: FxItem = e.marks.ring[0].item
+        assert it.kind == MARK_POOL && it.size == 30.0 && it.dir.z > 0.9 && std.f32.abs(it.pos.z - floor) < 0.1
+        // Somebody who died in the air, 100 units up.
+        sc.gore = [q.Gore { kind: .Pool, org: q.v3(FIGHT.x, FIGHT.y, floor + 100.0), size: 30.0 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.len() == 1
+    }
+}
+
+test "two bodies in one place share a pool, wet again, and its rim does not jump" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        let at: q.Vec3 = q.v3(FIGHT.x, FIGHT.y, gore_floor(m, FIGHT) + 24.0)
+        sc.gore = [q.Gore { kind: .Pool, org: at, size: 30.0 }]
+        e.add_gore(m, sc)
+        // A minute later it is dry.
+        sc.time += 70.0
+        assert pool_age((sc.time - e.marks.ring[0].born).to_f32()).1 == 1.0
+        sc.gore = [q.Gore { kind: .Pool, org: at.add(q.v3(8.0, 0.0, 0.0)), size: 26.0 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.len() == 1 && e.marks.ring[0].item.size > 34.0
+        let (wide, dry): (f32, f32) = pool_age((sc.time - e.marks.ring[0].born).to_f32())
+        assert dry == 0.0 && std.f32.abs(wide * e.marks.ring[0].item.size - 30.0) < 1.0
+        for _ in 0..50 { e.add_gore(m, sc) }
+        assert e.marks.ring.len() == 1 && e.marks.ring[0].item.size <= 70.0
+    }
+}
+
+test "splashes do not pile up in one place" {
+    let e: Effects = Effects {}
+    e.marks_stay(true)
+    for i in 0u32..200 { e.put_mark(MARK_BLOOD, q.v3((i % 5).to_f32(), (i % 3).to_f32(), 0.0), q.v3(0.0, 0.0, 1.0), 20.0, 30.0 * i.to_f64()) }
+    // Two layers, and both fresh from the last two that came, but their streams have run already.
+    assert e.marks.ring.len() == 2
+    for m in e.marks.ring { assert m.born > 30.0 * 197.0 && m.born < 30.0 * 199.0 - 4.0 }
+}
+
+test "no pool lies under water" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        let b: u64 = (m.bsp_of(map_model(m)) ?? 0).to_u64()
+        let tried: u32 = 0
+        for l in 0..m.bsps[b].leafs.len() {
+            if m.bsps[b].leafs[l].contents != q.CONTENTS_WATER && m.bsps[b].leafs[l].contents != q.CONTENTS_SLIME { continue }
+            let mid: q.Vec3 = m.bsps[b].leafs[l].mins.add(m.bsps[b].leafs[l].maxs).scale(0.5)
+            if m.bsps[b].leaf_at(mid).to_u64() != l || mid.z - gore_floor(m, mid) > 40.0 { continue }
+            tried += 1
+            sc.gore = [q.Gore { kind: .Pool, org: mid, size: 30.0 }]
+            e.add_gore(m, sc)
+        }
+        assert tried > 0 && e.marks.ring.is_empty()
+    }
+}
+
+test "a pool spreads for ten seconds and is dry after a minute" {
+    let (first, wet): (f32, f32) = pool_age(0.0)
+    let (half, _): (f32, f32) = pool_age(5.0)
+    let (full, still_wet): (f32, f32) = pool_age(10.0)
+    assert first > 0.05 && first < 0.2 && half > 0.6 && half < 0.9 && full == 1.0
+    assert wet == 0.0 && still_wet == 0.0 && pool_age(66.0).1 == 1.0 && pool_age(1.0e6).0 == 1.0
+}
+
+test "a burst paints more than one side of the room, drops fly, and nobody is left out for want of a direction" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        for dir in [q.v3(1.0, 0.0, 0.0), q.Vec3 {}] {
+            e.forget()
+            sc.gore = [q.Gore { kind: .Torn, org: FIGHT, dir }]
+            e.add_gore(m, sc)
+            let sides: Set<u32> = Set.new()
+            for k in e.marks.ring {
+                assert (k.item.kind == MARK_BLOOD || k.item.kind == MARK_POOL) && k.item.size >= 5.0
+                let _ = sides.insert(if k.item.dir.z > 0.7 { 0 } else if k.item.dir.z < -0.7 { 1 } else if k.item.dir.x < -0.7 { 2 } else { 3 })
+            }
+            assert sides.len() >= 2 && e.saw.bits.len() > 100
+        }
+        // Ten at once: the list of drops has an end.
+        sc.gore = []
+        for _ in 0..30 { sc.gore.push(q.Gore { kind: .Torn, org: FIGHT }) }
+        e.add_gore(m, sc)
+        assert e.saw.bits.len() <= 1500 && e.marks.ring.len() <= 2048
+    }
+}
+
+test "meat leaves a splash where it hits, and nothing in the air" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        let floor: f32 = gore_floor(m, FIGHT)
+        sc.gore = [q.Gore { kind: .Splat, org: q.v3(FIGHT.x, FIGHT.y, floor + 6.0), dir: q.v3(0.3, 0.0, -0.95).unit(), size: 9.0 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.len() == 1 && e.marks.ring[0].item.dir.z > 0.9
+        sc.gore = [q.Gore { kind: .Splat, org: q.v3(FIGHT.x, FIGHT.y, floor + 60.0), dir: q.v3(0.0, 0.0, 1.0), size: 9.0 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.len() == 1
+    }
+}
+
+test "a ceiling drips for some seconds, the drops spot the floor, then it is quiet" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        let roof: f32 = gore_roof(m, FIGHT)
+        e.put_mark(MARK_BLOOD, q.v3(FIGHT.x, FIGHT.y, roof), q.v3(0.0, 0.0, -1.0), 18.0, sc.time)
+        sc.dt = 0.02
+        let late: u64 = 0
+        for i in 0..600 {
+            sc.time += 0.02
+            let before: u64 = e.saw.bits.len()
+            e.gore_drip(sc.time, sc.dt)
+            if i > 360 { late += e.saw.bits.len() - before }
+            e.add_saws(m, sc)
+            e.items.clear()
+        }
+        let spots: u64 = 0
+        for k in e.marks.ring { if k.item.dir.z > 0.7 { spots += 1 } }
+        assert spots >= 1 && late == 0 && e.saw.bits.is_empty()
+    }
+}
+
+test "r_gore 0 makes none of it" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        e.marks_stay(false)
+        sc.gore = [q.Gore { kind: .Torn, org: FIGHT }, q.Gore { kind: .Pool, org: FIGHT, size: 30.0 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.is_empty() && e.saw.bits.is_empty()
+    }
+}

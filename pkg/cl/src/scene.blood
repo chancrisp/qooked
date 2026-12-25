@@ -26,6 +26,7 @@ priv fn new_map(mut c: Client) {
     c.v.last_mode = -1
     c.v.last_time = c.st.time
     c.v.cut = true
+    c.v.gore = Carnage {}
 }
 
 /// R_SetupAliasFrame: the two poses and how far it is from one to the other.
@@ -310,6 +311,7 @@ pub fn build_scene(mut cx: q.Ctx, mut c: Client, view: q.View, mut out: q.Scene)
         out.body = .None
         out.body_saw = .None
         out.saws.clear()
+        out.gore.clear()
         out.blend = [0.0; 4]
         out.tint = [0.0; 4]
         out.hurt = 0.0
@@ -325,6 +327,7 @@ pub fn build_scene(mut cx: q.Ctx, mut c: Client, view: q.View, mut out: q.Scene)
     if c.v.fresh { new_map(mut c) }
     update_looks(mut c)
     saw_step(cx, mut c)
+    gore_step(cx, mut c)
 
     if c.st.intermission != 0 { intermission_view(cx, mut c) }
     else if !c.st.paused || !c.v.have_view { player_view(mut cx, mut c) }
@@ -351,6 +354,8 @@ pub fn build_scene(mut cx: q.Ctx, mut c: Client, view: q.View, mut out: q.Scene)
     update_blend(cx, mut c, contents, mut out)
     scene_ents(cx, mut c, mut out)
     scene_gun(cx, mut c, mut out)
+    out.gore.clear()
+    for g in c.v.gore.out { out.gore.push(g) }
     show_saws(mut c, cx.cv.on(.ChaseActive) && c.st.intermission == 0, mut out)
     scene_lights(cx, mut c, mut out.lights)
     saw_lights(cx, c, out.saws, mut out.lights)

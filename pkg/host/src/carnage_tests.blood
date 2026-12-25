@@ -1,0 +1,154 @@
+// Death in the whole game: what the game code of qc/ tells the client, what comes out for the renderer, and the moment the world stands still.
+namespace host
+
+/// A game on lq_e1m1 with our own game code. The player cannot die, has everything, and holds weapon `n`.
+fn play_gore(n: i32) -> Game needs { std.sys.Fs } fails { std.sys.IoError } {
+    let g: Game = play_saw("lq_e1m1")?
+    for _ in 0..30 { let _ = g.frame(1.0 / 72.0) }
+    g.cx.cmd.add("god\nnotarget\nimpulse 9\n")
+    for _ in 0..10 { let _ = g.frame(1.0 / 72.0) }
+    g.cx.cmd.add("impulse $n\n")
+    for _ in 0..60 { let _ = g.frame(1.0 / 72.0) }
+    g
+}
+/// The first living soldier, and the player set before him, looking at him.
+fn face_soldier(mut g: Game, far: f32) -> u32 {
+    for e in 2..g.sv.vm.num_edicts {
+        if g.sv.vm.free[e.to_u64()] || g.sv.vm.s(e, progs.E_CLASSNAME) != "monster_army" || g.sv.vm.f(e, progs.E_HEALTH) <= 0.0 { continue }
+        let at: q.Vec3 = g.sv.vm.v(e, progs.E_ORIGIN)
+        for turn in 0..16 {
+            let yaw: f32 = turn.to_f32() * 22.5
+            let way: q.Vec3 = q.angle_vectors(q.v3(0.0, yaw, 0.0)).forward
+            let from: q.Vec3 = at.ma(0.0 - far, way)
+            if cl.contents_at(g.cl, from) != q.CONTENTS_EMPTY || cl.trace_line(g.cl, from, at).sub(at).length() > 1.0 { continue }
+            g.cx.cmd.add("setpos ${from.x} ${from.y} ${from.z} 0 $yaw 0\n")
+            for _ in 0..4 { let _ = g.frame(1.0 / 72.0) }
+            return e
+        }
+    }
+    0
+}
+/// Lets the game run and counts what the renderer gets.
+fn count_gore(mut g: Game, frames: u64) -> (u64, u64, u64) {
+    let (pools, splats, torn): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..frames {
+        let _ = g.frame(1.0 / 72.0)
+        for x in g.scene.gore { match x.kind { .Pool => { pools += 1 }, .Splat => { splats += 1 }, .Torn => { torn += 1 } } }
+    }
+    (pools, splats, torn)
+}
+
+test "a soldier who is shot gets one pool, and one who is blown up is torn apart" {
+    provide { std.sys.Host } {
+        let g: Game = play_gore(2)?
+        let e: u32 = face_soldier(mut g, 60.0)
+        assert e != 0
+        // So weak that a shotgun kills him, and too strong to burst.
+        g.sv.vm.set_f(e, progs.E_HEALTH, 5.0)
+        g.cx.cmd.add("+attack\n")
+        let _ = count_gore(mut g, 6)
+        g.cx.cmd.add("-attack\n")
+        let (pools, _, torn): (u64, u64, u64) = count_gore(mut g, 250)
+        assert g.sv.vm.f(e, progs.E_HEALTH) <= 0.0
+        assert pools == 1 && torn == 0
+
+        let h: Game = play_gore(7)?
+        let f: u32 = face_soldier(mut h, 110.0)
+        assert f != 0
+        h.sv.vm.set_f(f, progs.E_HEALTH, 1.0)
+        h.cx.cmd.add("+attack\n")
+        let (p0, s0, t0): (u64, u64, u64) = count_gore(mut h, 8)
+        h.cx.cmd.add("-attack\n")
+        let (p1, s1, t1): (u64, u64, u64) = count_gore(mut h, 250)
+        assert h.sv.vm.f(f, progs.E_HEALTH) <= 0.0
+        assert t0 + t1 == 1 && p0 + p1 == 0 && s0 + s1 >= 1
+    }
+}
+
+/// The longest time that the client's clock stands still within a quarter of a second, in frames of 1/240 s. One or two are common: the
+/// server runs 72 times a second.
+fn stood(mut g: Game) -> u64 {
+    g.exact = false
+    g.paced = true
+    let still: u64 = 0
+    let most: u64 = 0
+    for _ in 0..60 {
+        let was: f64 = g.cl.st.time
+        let _ = g.frame(1.0 / 240.0)
+        still = if g.cl.st.time - was < 0.0005 { still + 1 } else { 0 }
+        most = std.num.max(most, still)
+    }
+    most
+}
+fn tear(mut g: Game) { g.cl.v.gore.torn = true }
+
+test "the world stands still for a twentieth of a second, once for many, and goes on" {
+    provide { std.sys.Host } {
+        let g: Game = play_gore(2)?
+        let _ = stood(mut g)
+        assert stood(mut g) <= 3
+        tear(mut g)
+        let first: u64 = stood(mut g)
+        assert first >= 11 && first <= 16
+        // 0.25 s later is too soon, after another quarter it is not.
+        tear(mut g)
+        assert stood(mut g) <= 3
+        tear(mut g)
+        assert stood(mut g) >= 11
+        for _ in 0..3 { let _ = stood(mut g) }
+        g.cx.cv.set(.ClKillfreeze, "0")
+        tear(mut g)
+        assert stood(mut g) <= 3
+        // Nobody asks for it later.
+        g.cx.cv.set(.ClKillfreeze, "1")
+        assert stood(mut g) <= 3
+    }
+}
+
+test "who turns goes on turning while the world stands still" {
+    provide { std.sys.Host } {
+        let g: Game = play_gore(2)?
+        let _ = stood(mut g)
+        g.cx.cmd.add("+left\n")
+        let _ = g.frame(1.0 / 240.0)
+        tear(mut g)
+        let _ = g.frame(1.0 / 240.0)
+        assert g.hold > 0.0
+        let (time, yaw): (f64, f32) = (g.cl.st.time, g.cl.st.viewangles.y)
+        for _ in 0..8 { let _ = g.frame(1.0 / 240.0) }
+        // 140 degrees in a second.
+        let turned: f32 = q.anglemod(g.cl.st.viewangles.y - yaw)
+        assert g.cl.st.time - time < 0.0005 && turned > 3.0 && turned < 12.0
+    }
+}
+
+test "the world does not stand still for others, for a dead player, or in a measured game" {
+    provide { std.sys.Host } {
+        let g: Game = play_gore(2)?
+        g.exact = false
+        g.sv.maxclients = 2
+        tear(mut g)
+        g.stand_still()
+        assert g.hold == 0.0
+        g.sv.maxclients = 1
+        g.cl.st.stats[q.STAT_HEALTH.to_u64()] = 0
+        tear(mut g)
+        g.stand_still()
+        assert g.hold == 0.0
+        g.cl.st.stats[q.STAT_HEALTH.to_u64()] = 100
+        g.cl.cls.playing = true
+        tear(mut g)
+        g.stand_still()
+        assert g.hold == 0.0
+        g.cl.cls.playing = false
+        g.exact = true
+        tear(mut g)
+        g.stand_still()
+        assert g.hold == 0.0
+        // And with nothing in the way it does.
+        g.exact = false
+        tear(mut g)
+        g.stand_still()
+        assert g.hold > 0.0
+    }
+}

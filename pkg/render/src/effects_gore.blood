@@ -1,0 +1,121 @@
+// What a fight leaves behind (r_gore): pools under the dead, splats of meat, the burst when somebody is torn apart, and ceilings that drip.
+// The client says what happened (q.Gore). Drops fly with those of the chainsaw (effects_saw.blood), all marks lie in the ring of
+// effects_marks.blood, and fx_mark.frag paints them.
+namespace render
+
+/// Kind of a mark: a pool on a floor. `a` how far it has spread (bits of a float), `glow` how dry it is.
+pub const MARK_POOL: u32 = 52
+/// Seconds until a pool has its full size, and from then until it is dry.
+priv const POOL_GROWS: f32 = 10.0
+priv const POOL_DRIES: f32 = 55.0
+/// A floor that lies deeper below a body gets no pool.
+priv const POOL_DEEP: f32 = 64.0
+/// So long blood on a ceiling drips.
+priv const DRIP_LASTS: f32 = 7.0
+/// How far the blood of a burst reaches at once.
+priv const BURST_REACH: f32 = 190.0
+
+/// Blood in the air: linear, as in effects_saw.blood.
+priv const BLOOD: q.Vec3 = q.Vec3 { x: 0.17, y: 0.0045, z: 0.0035 }
+
+pub fn Effects.add_gore(mut e: Effects, models: model.Models, sc: q.Scene) {
+    if !e.marks.lasting { return }
+    let bsp: Option<u32> = if sc.world is .Some(w) { models.bsp_of(w) } else { .None }
+    let .Some(at) = bsp else { return }
+    for i in 0..sc.gore.len() {
+        let g: q.Gore = sc.gore[i]
+        match g.kind {
+            .Pool => e.gore_pool(models.bsps[at], g, sc.time)
+            .Splat => e.gore_splat(models.bsps[at], g, sc.time)
+            .Torn => e.gore_burst(models.bsps[at], g, sc.time)
+        }
+    }
+    if !sc.paused { e.gore_drip(sc.time, std.f32.clamp(sc.dt, 0.0, 0.05)) }
+}
+
+/// A pool on the floor below, if there is one.
+fn Effects.gore_pool(mut e: Effects, b: model.Bsp, g: q.Gore, time: f64) {
+    let from: q.Vec3 = g.org.add(q.v3(0.0, 0.0, 4.0))
+    let .Some(h) = trace_wall(b, from, from.add(q.v3(0.0, 0.0, -4.0 - POOL_DEEP))) else { return }
+    // Water washes it away.
+    if h.1.z < 0.7 || b.leafs[b.leaf_at(h.0.ma(1.0, h.1))].contents != q.CONTENTS_EMPTY { return }
+    // A pool that is there already takes it in: it grows by a sixth and is wet again. What it has spread by then makes up for the sixth, so
+    // that its rim does not jump.
+    for i in 0..e.marks.ring.len() {
+        let m: FxMark = e.marks.ring[i]
+        if m.item.kind != MARK_POOL || m.item.dir.dot(h.1) < 0.95 || e.marks.leaving(i) { continue }
+        let off: q.Vec3 = h.0.sub(m.item.pos)
+        if off.length() > 0.5 * std.f32.max(m.item.size, g.size) || std.f32.abs(off.dot(h.1)) > 2.0 { continue }
+        e.marks.ring[i].item.size = std.f32.min(m.item.size * 1.17, 70.0)
+        e.marks.ring[i].born = std.f64.max(m.born, time - 0.6 * POOL_GROWS.to_f64())
+        return
+    }
+    let seed: u32 = fx_mix(h.0.x.to_bits() ^ h.0.y.to_bits(), (time * 60.0).to_u64().to_u32())
+    let _ = e.marks.keep(FxMark { item: FxItem { pos: h.0, dir: h.1, size: g.size, kind: MARK_POOL, seed }, born: time, hot: time })
+}
+
+/// Meat hit something: a splash there, and drops that jump off.
+fn Effects.gore_splat(mut e: Effects, b: model.Bsp, g: q.Gore, time: f64) {
+    let hit: Option<(q.Vec3, q.Vec3)> = trace_wall(b, g.org, g.org.ma(32.0, g.dir))
+    if hit is .None { hit = trace_wall(b, g.org, g.org.add(q.v3(0.0, 0.0, -32.0))) }
+    let .Some(h) = hit else { return }
+    e.put_mark(MARK_BLOOD, h.0, h.1, g.size, time)
+    for _ in 0..(3.0 + g.size * 0.5).to_u32() {
+        let r: u32 = e.saw_seed()
+        let v: q.Vec3 = h.1.scale(40.0 + 90.0 * fx_rnd(r, 1)).add(fx_ball(r, 2).scale(70.0))
+        e.saw_put(SawBit { item: FxItem { pos: h.0.ma(1.0, h.1), dir: v, size: 0.2 + 0.5 * fx_rnd(r, 5) * fx_rnd(r, 6), color: BLOOD, kind: FX_SAW_DROP, seed: r }, lasts: 0.9, falls: 640.0, drag: 0.4, hits: 1, stains: fx_rnd(r, 7) < 0.35 })
+    }
+}
+
+/// Somebody was torn apart: the room around gets its share at once, the rest flies.
+fn Effects.gore_burst(mut e: Effects, b: model.Bsp, g: q.Gore, time: f64) {
+    // What was the middle of him.
+    e.gore_pool(b, q.Gore { kind: .Pool, org: g.org.ma(10.0, g.dir), size: 27.0 }, time)
+    for i in 0u32..34 {
+        let r: u32 = e.saw_seed()
+        // A third away from whoever did it, a third all around, and a third down to the floor.
+        let way: q.Vec3 = if i < 12 { fx_ball(r, 1).ma(1.1, g.dir) } else if i < 22 { fx_ball(r, 1) } else { fx_ball(r, 1).add(q.v3(0.0, 0.0, -0.9)).ma(0.4, g.dir) }
+        if way.length() < 0.05 { continue }
+        let to: q.Vec3 = g.org.ma(BURST_REACH, way.unit())
+        let .Some(h) = trace_wall(b, g.org, to) else { continue }
+        let near: f32 = 1.0 - h.0.sub(g.org).length() / BURST_REACH
+        e.put_mark(MARK_BLOOD, h.0, h.1, (13.0 + 27.0 * near) * (0.65 + 0.6 * fx_rnd(r, 5)), time)
+    }
+    for _ in 0..130 {
+        let r: u32 = e.saw_seed()
+        let v: q.Vec3 = fx_ball(r, 1).scale(210.0).ma(90.0 + 200.0 * fx_rnd(r, 4), g.dir).add(q.v3(0.0, 0.0, 130.0 * fx_rnd(r, 5)))
+        let big: f32 = fx_rnd(r, 6)
+        e.saw_put(SawBit { item: FxItem { pos: g.org.add(fx_ball(r, 7).scale(10.0)), dir: v, size: 0.35 + 1.7 * big * big * big, color: BLOOD, kind: FX_SAW_DROP, seed: r }, lasts: 1.1 + 0.9 * fx_rnd(r, 10), falls: 640.0, drag: 0.5, hits: 1, stains: fx_rnd(r, 11) < 0.55 })
+    }
+    for _ in 0..20 {
+        let r: u32 = e.saw_seed()
+        let v: q.Vec3 = fx_ball(r, 1).scale(170.0).ma(120.0 * fx_rnd(r, 4), g.dir).add(q.v3(0.0, 0.0, 120.0 + 80.0 * fx_rnd(r, 5)))
+        e.saw_put(SawBit { item: FxItem { pos: g.org.add(fx_ball(r, 6).scale(8.0)), dir: v, size: 0.8 + 1.3 * fx_rnd(r, 9), color: q.v3(0.19, 0.016, 0.012), kind: FX_SAW_CHIP, seed: r, a: 2 }, lasts: 2.2 + 1.6 * fx_rnd(r, 10), falls: 700.0, drag: 0.3, hits: 3, stains: true })
+    }
+    for _ in 0..16 {
+        let r: u32 = e.saw_seed()
+        let v: q.Vec3 = fx_ball(r, 1).scale(60.0).ma(50.0, g.dir)
+        e.saw_put(SawBit { item: FxItem { pos: g.org.add(fx_ball(r, 4).scale(9.0)), dir: v, size: 5.0 + 4.0 * fx_rnd(r, 7), color: q.v3(0.16, 0.007, 0.006), kind: FX_SAW_PUFF, seed: r, a: bits(0.34) }, lasts: 0.5 + 0.6 * fx_rnd(r, 8), falls: 50.0, drag: 2.4, grows: 26.0 })
+    }
+}
+
+/// Fresh blood on ceilings lets go of a drop now and then, less and less.
+fn Effects.gore_drip(mut e: Effects, time: f64, dt: f32) {
+    if dt <= 0.0 { return }
+    for i in 0..e.marks.ring.len() {
+        let m: FxMark = e.marks.ring[i]
+        if m.item.kind != MARK_BLOOD || m.item.dir.z > -0.7 || m.item.size < 5.0 { continue }
+        let age: f32 = (time - m.born).to_f32()
+        if age < 0.0 || age > DRIP_LASTS { continue }
+        if e.saw_some(0.22 * m.item.size * (1.0 - age / DRIP_LASTS), dt) == 0 { continue }
+        let r: u32 = e.saw_seed()
+        let from: q.Vec3 = m.item.pos.add(q.v3(0.4 * m.item.size * fx_both(r, 1), 0.4 * m.item.size * fx_both(r, 2), 0.0)).ma(0.6, m.item.dir)
+        e.saw_put(SawBit { item: FxItem { pos: from, dir: q.v3(0.0, 0.0, -4.0), size: 0.30 + 0.25 * fx_rnd(r, 3), color: BLOOD, kind: FX_SAW_DROP, seed: r }, lasts: 2.5, falls: 640.0, drag: 0.1, hits: 1, stains: true })
+    }
+}
+
+/// How far a pool has spread, 0..1, and how dry it is.
+pub fn pool_age(age: f32) -> (f32, f32) {
+    let t: f32 = 1.0 - std.f32.clamp(age / POOL_GROWS, 0.0, 1.0)
+    (1.0 - 0.9 * t * t, std.f32.clamp((age - POOL_GROWS) / POOL_DRIES, 0.0, 1.0))
+}

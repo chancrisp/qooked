@@ -172,7 +172,7 @@ priv fn clamp_pitch(cx: q.Ctx, mut c: Client) {
 
 /// CL_AdjustAngles
 priv fn adjust_angles(mut cx: q.Ctx, mut c: Client) {
-    let speed: f32 = if running(cx, c) { (cx.frametime * cx.cv.f(.ClAnglespeedkey).to_f64()).to_f32() } else { cx.frametime.to_f32() }
+    let speed: f32 = if running(cx, c) { (cx.looktime() * cx.cv.f(.ClAnglespeedkey).to_f64()).to_f32() } else { cx.looktime().to_f32() }
     let yaw: f32 = speed * cx.cv.f(.ClYawspeed)
     let pitch: f32 = speed * cx.cv.f(.ClPitchspeed)
     if !held(c, B_STRAFE) {
@@ -256,7 +256,7 @@ priv fn stick_move(mut cx: q.Ctx, mut c: Client, mut cmd: q.UserCmd) {
     cmd.sidemove += speed * mx
     cmd.forwardmove -= speed * my
     if lx == 0.0 && ly == 0.0 { return }
-    let time: f32 = cx.frametime.to_f32() * zoom_ratio(cx, c)
+    let time: f32 = cx.looktime().to_f32() * zoom_ratio(cx, c)
     c.st.viewangles.y -= lx * cx.cv.f(.JoySensitivityYaw) * time
     let turn: f32 = ly * cx.cv.f(.JoySensitivityPitch) * time
     if cx.cv.on(.JoyInvert) { c.st.viewangles.x -= turn } else { c.st.viewangles.x += turn }

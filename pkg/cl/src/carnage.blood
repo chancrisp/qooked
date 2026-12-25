@@ -1,0 +1,283 @@
+// What a fight leaves behind and how it feels. The game code says where somebody died and where one was torn apart (qc/combat.qc,
+// qc/player.qc). Here bodies are followed until they rest and pieces of meat until they hit something, explosions shake the view, and the
+// gamepad learns what to do. Nothing here changes the game or uses its random numbers.
+namespace cl
+
+/// Colours of svc_particle that say what happened. To other engines they look like blood, as 73 does.
+const GORE_DIED: i32 = 76
+const GORE_TORN: i32 = 77
+
+/// So long a body has to lie still, in seconds.
+const BODY_RESTS: f64 = 0.35
+/// One that went out of sight counts as lying where it was last seen.
+const BODY_LOST: f64 = 1.0
+const BODY_LASTS: f64 = 8.0
+/// No body flies so far from one message to the next.
+const BODY_FLIES: f32 = 100.0
+/// How far an explosion shakes the view, in units.
+const BLAST_REACH: f32 = 600.0
+/// The most that the view turns away, in degrees.
+const SHAKE_MOST: f32 = 3.5
+
+@derive(Copy)
+pub struct GoreNote { pub org: q.Vec3, pub dir: q.Vec3, pub torn: bool }
+
+/// Somebody who died and still falls.
+@derive(Copy)
+pub struct Body {
+    pub ent: u64
+    pub model: u32
+    pub org: q.Vec3
+    pub yaw: f32
+    pub frame: i32
+    pub born: f64
+    /// Since when it has not moved, and when it was last in sight.
+    pub still: f64
+    pub seen: f64
+}
+
+/// A piece of meat in the air.
+@derive(Copy)
+pub struct Meat { pub ent: u64, pub org: q.Vec3, pub vel: q.Vec3 = q.Vec3 {}, pub time: f64, pub hits: u32 = 0 }
+
+/// Something that the hands feel: the slow and the fast motor of a gamepad, 0..1.
+@derive(Copy)
+pub struct Feel { pub low: f32, pub high: f32, pub from: f64, pub until: f64 }
+
+pub struct Carnage {
+    pub notes: Vec<GoreNote> = []
+    pub bodies: Vec<Body> = []
+    pub meat: Vec<Meat> = []
+    pub feels: Vec<Feel> = []
+    /// What the renderer has not seen yet.
+    pub out: Vec<q.Gore> = []
+    /// Somebody was torn apart since the host last asked.
+    pub torn: bool = false
+    pub time: f64 = 0.0
+    /// The message whose meat was looked at, and the one with the last own shot.
+    pub looked: f64 = 0.0
+    pub fired: f64 = -1.0
+    /// How much the view trembles, 0..1.3, and the push that it got: degrees, and degrees per second.
+    pub shock: f32 = 0.0
+    pub push: q.Vec3 = q.Vec3 {}
+    pub push_vel: q.Vec3 = q.Vec3 {}
+    /// What it all adds to the view, in degrees.
+    pub shake: q.Vec3 = q.Vec3 {}
+}
+
+// --- What the server says --------------------------------------------------------------------------------------------------------------
+
+/// Takes the particles of a death. False: these are none, and in a game without our game code none ever is.
+priv fn gore_note(mut c: Client, org: q.Vec3, dir: q.Vec3, color: i32) -> bool {
+    if (color != GORE_DIED && color != GORE_TORN) || c.st.saw_model.is_none() { return false }
+    let torn: bool = color == GORE_TORN
+    if torn { c.v.gore.torn = true }
+    if c.v.gore.notes.len() < 64 { c.v.gore.notes.push(GoreNote { org, dir, torn }) }
+    true
+}
+
+/// Whether somebody was torn apart since the last call. The host holds the time for a moment then.
+pub fn take_torn(mut c: Client) -> bool {
+    let was: bool = c.v.gore.torn
+    c.v.gore.torn = false
+    was
+}
+
+// --- One frame -------------------------------------------------------------------------------------------------------------------------
+
+/// Before the view is made.
+priv fn gore_step(cx: q.Ctx, mut c: Client) {
+    let time: f64 = c.st.time
+    // In network games the time sometimes steps back a little.
+    if time < c.v.gore.time - 0.5 { c.v.gore = Carnage {} }
+    let dt: f32 = std.f64.clamp(time - c.v.gore.time, 0.0, 0.2).to_f32()
+    c.v.gore.time = time
+    c.v.gore.out.clear()
+    for i in 0..c.v.gore.notes.len() {
+        let n: GoreNote = c.v.gore.notes[i]
+        if n.torn {
+            // Who is torn apart died in the same moment, and leaves no body.
+            c.v.gore.bodies.retain { b => time - b.born > 0.1 || b.org.sub(n.org).length() > 40.0 }
+            c.v.gore.out.push(q.Gore { kind: .Torn, org: n.org, dir: if n.dir.is_zero() { n.dir } else { n.dir.unit() } })
+        } else if find_body(c, n.org, time) is .Some(b) { c.v.gore.bodies.push(b) }
+    }
+    c.v.gore.notes.clear()
+    follow_bodies(mut c, time)
+    follow_meat(mut c)
+    c.v.gore.feels.retain { f => time < f.until }
+    shake_step(cx, mut c, time, dt)
+}
+
+/// Who died at `org`: the nearest thing with the model of a creature.
+priv fn find_body(c: Client, org: q.Vec3, time: f64) -> Option<Body> {
+    let near: f32 = 40.0
+    let best: Option<Body> = .None
+    for i in 1..c.ents.len() {
+        let e: Ent = c.ents[i]
+        let .Some(m) = e.model else { continue }
+        if e.msgtime != c.st.mtime[0] || m.to_u64() >= c.models.list.len() { continue }
+        let alias: bool = match c.models.list[m.to_u64()].what { .Alias { .. } => true, _ => false }
+        // Things that turn, fly or bleed by themselves are items, shots and meat.
+        if !alias || c.models.list[m.to_u64()].flags != 0 { continue }
+        let far: f32 = e.msg_origins[0].sub(org).length()
+        if far >= near { continue }
+        near = far
+        best = .Some(Body { ent: i, model: m, org: e.msg_origins[0], yaw: e.msg_angles[0].y, frame: e.frame, born: time, still: time, seen: time })
+    }
+    let .Some(b) = best else { return .None }
+    for old in c.v.gore.bodies { if old.ent == b.ent { return .None } }
+    .Some(b)
+}
+
+priv fn follow_bodies(mut c: Client, time: f64) {
+    let left: u64 = 0
+    for i in 0..c.v.gore.bodies.len() {
+        let b: Body = c.v.gore.bodies[i]
+        if b.ent >= c.ents.len() { continue }
+        let e: Ent = c.ents[b.ent]
+        if e.model is .Some(m) {
+            if e.msgtime == c.st.mtime[0] {
+                // It burst, or it is somebody else by now, or a player who came back to life elsewhere.
+                if m != b.model || e.msg_origins[0].sub(b.org).length() > BODY_FLIES { continue }
+                if e.msg_origins[0].sub(b.org).length() > 0.5 || e.frame != b.frame { b.still = time }
+                b.org = e.msg_origins[0]
+                b.yaw = e.msg_angles[0].y
+                b.frame = e.frame
+                b.seen = time
+            }
+        }
+        if time - b.seen > BODY_LOST || (b.seen == time && time - b.still > BODY_RESTS) {
+            if pool_of(c, b) is .Some(g) { c.v.gore.out.push(g) }
+            continue
+        }
+        if time - b.born > BODY_LASTS { continue }
+        c.v.gore.bodies[left] = b
+        left += 1
+    }
+    c.v.gore.bodies.truncate(left)
+}
+
+/// The pool lies under the middle of the last pose: a body falls away from where it stood. Nothing in water.
+priv fn pool_of(c: Client, b: Body) -> Option<q.Gore> {
+    if b.model.to_u64() >= c.models.list.len() { return .None }
+    let .Alias { at } = c.models.list[b.model.to_u64()].what else { return .None }
+    let frames: u64 = c.models.alias[at].frames.len()
+    if frames == 0 { return .None }
+    let f: u64 = std.num.min(std.num.max(b.frame, 0).to_u64(), frames - 1)
+    let lo: q.Vec3 = c.models.alias[at].frames[f].bmin
+    let hi: q.Vec3 = c.models.alias[at].frames[f].bmax
+    let axes: q.Axes = q.angle_vectors(q.v3(0.0, b.yaw, 0.0))
+    // Models look along x, and y is their left.
+    let org: q.Vec3 = b.org.ma((lo.x + hi.x) * 0.5, axes.forward).ma((lo.y + hi.y) * -0.5, axes.right)
+    if contents_at(c, b.org) != q.CONTENTS_EMPTY { return .None }
+    // The middle may lie in a wall when it fell against one.
+    if contents_at(c, org) != q.CONTENTS_EMPTY { org = b.org }
+    let size: f32 = std.f32.clamp(8.0 + 0.28 * ((hi.x - lo.x) + (hi.y - lo.y)), 22.0, 48.0)
+    .Some(q.Gore { kind: .Pool, org, size })
+}
+
+/// Meat flies in curves. Where a curve breaks, it hit something.
+priv fn follow_meat(mut c: Client) {
+    let now: f64 = c.st.mtime[0]
+    if now == c.v.gore.looked { return }
+    c.v.gore.looked = now
+    let list: Vec<Meat> = []
+    for i in 1..c.ents.len() {
+        let e: Ent = c.ents[i]
+        let .Some(m) = e.model else { continue }
+        if e.msgtime != now || m.to_u64() >= c.models.list.len() { continue }
+        if c.models.list[m.to_u64()].flags & (model.MF_GIB | model.MF_ZOMGIB) == 0 { continue }
+        let new: Meat = Meat { ent: i, org: e.msg_origins[0], time: now }
+        for old in c.v.gore.meat {
+            if old.ent != i { continue }
+            let dt: f32 = (now - old.time).to_f32()
+            if dt <= 0.0 || dt > 0.3 || old.org.sub(new.org).length() > 150.0 { break }
+            new.vel = new.org.sub(old.org).scale(1.0 / dt)
+            new.hits = old.hits
+            let speed: f32 = old.vel.length()
+            let free: q.Vec3 = old.vel.add(q.v3(0.0, 0.0, -800.0 * dt))
+            if speed > 90.0 && new.hits < 4 && new.vel.sub(free).length() > 110.0 {
+                new.hits += 1
+                c.v.gore.out.push(q.Gore { kind: .Splat, org: old.org, dir: old.vel.unit(), size: std.f32.clamp(speed / 30.0, 5.0, 15.0) })
+            }
+            break
+        }
+        if list.len() < 128 { list.push(new) }
+    }
+    c.v.gore.meat = list
+}
+
+// --- The view shakes -------------------------------------------------------------------------------------------------------------------
+
+/// Something exploded at `org`.
+priv fn blast(mut c: Client, org: q.Vec3) {
+    let to: q.Vec3 = c.eye.sub(org)
+    let near: f32 = std.f32.clamp(1.0 - to.length() / BLAST_REACH, 0.0, 1.0)
+    let k: f32 = near * near
+    if !(k > 0.0) { return }
+    c.v.gore.shock = std.f32.min(c.v.gore.shock + k, 1.3)
+    // The head is thrown away from it: up when it is ahead, over to the side when it is beside.
+    let way: q.Vec3 = if to.length() < 1.0 { c.eye_axes.forward.neg() } else { to.unit() }
+    c.v.gore.push_vel.x += 47.0 * k * way.dot(c.eye_axes.forward)
+    c.v.gore.push_vel.z += 40.0 * k * way.dot(c.eye_axes.right)
+    feel(mut c, k, 0.6 * k, 0.15 + 0.30 * k.to_f64())
+}
+
+priv fn shake_step(cx: q.Ctx, mut c: Client, time: f64, dt: f32) {
+    c.v.gore.shock *= std.f64.exp((dt / -0.17).to_f64()).to_f32()
+    if c.v.gore.shock < 0.002 { c.v.gore.shock = 0.0 }
+    spring(mut c.v.gore.push.x, mut c.v.gore.push_vel.x, 0.0, dt, 16.0, 0.5)
+    spring(mut c.v.gore.push.z, mut c.v.gore.push_vel.z, 0.0, dt, 16.0, 0.5)
+    let k: f32 = std.f32.clamp(cx.cv.f(.VShake), 0.0, 1.0)
+    let much: f32 = 1.5 * c.v.gore.shock
+    let v: q.Vec3 = q.v3(hum(time, 19.0, 21), hum(time, 16.0, 22), 0.9 * hum(time, 13.0, 23)).scale(much).add(c.v.gore.push)
+    let far: f32 = v.length()
+    if far > SHAKE_MOST { v = v.scale(SHAKE_MOST / far) }
+    if far < 0.001 { v = q.Vec3 {} }
+    c.v.gore.shake = v.scale(k)
+}
+
+// --- The hands feel --------------------------------------------------------------------------------------------------------------------
+
+/// Something to feel for `seconds`: `low` the slow heavy motor, `high` the fast light one.
+priv fn feel(mut c: Client, low: f32, high: f32, seconds: f64) {
+    if c.v.gore.feels.len() >= 16 { let _ = c.v.gore.feels.try_remove(0) }
+    c.v.gore.feels.push(Feel { low, high, from: c.st.time, until: c.st.time + seconds })
+}
+
+/// The player's own weapon fired: his flash is in this message.
+priv fn own_shot(mut c: Client) {
+    if c.v.gore.fired == c.st.mtime[0] { return }
+    c.v.gore.fired = c.st.mtime[0]
+    match c.st.stats[q.STAT_ACTIVEWEAPON.to_u64()] {
+        1 => feel(mut c, 0.35, 0.50, 0.09)
+        2 => feel(mut c, 0.75, 0.65, 0.16)
+        4 => feel(mut c, 0.15, 0.35, 0.07)
+        8 => feel(mut c, 0.25, 0.45, 0.07)
+        16 => feel(mut c, 0.50, 0.30, 0.12)
+        32 => feel(mut c, 0.65, 0.40, 0.16)
+        64 => feel(mut c, 0.20, 0.65, 0.12)
+        _ => {}
+    }
+}
+
+/// What the gamepad should do now, 0..1 for its slow and its fast motor, as strong as joy_rumble allows.
+pub fn rumble_now(cx: q.Ctx, c: Client) -> (f32, f32) {
+    let k: f32 = std.f32.clamp(cx.cv.f(.JoyRumble), 0.0, 1.0)
+    if k <= 0.0 || c.cls.signon != SIGNONS || c.cls.playing || c.st.paused || c.st.intermission != 0 { return (0.0, 0.0) }
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    for f in c.v.gore.feels {
+        // Strong at first; the last part fades.
+        let rest: f32 = ((f.until - c.st.time) / std.f64.max((f.until - f.from) * 0.5, 0.001)).to_f32()
+        let much: f32 = std.f32.clamp(rest, 0.0, 1.0)
+        low = std.f32.max(low, f.low * much)
+        high = std.f32.max(high, f.high * much)
+    }
+    if c.v.saw.held {
+        let s: q.Saw = c.v.saw.all[0].now
+        low = std.f32.max(low, 0.12 * s.rev + 0.45 * s.load)
+        high = std.f32.max(high, 0.30 * s.rev * s.rev + 0.35 * s.load)
+    }
+    (std.f32.min(low, 1.0) * k, std.f32.min(high, 1.0) * k)
+}

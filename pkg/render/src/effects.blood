@@ -106,7 +106,9 @@ pub fn Effects.update(mut e: Effects, mut cx: q.Ctx, mut fr: Frame, models: mode
         e.still_until = sc.time + 0.1
     }
     if cx.cv.on(.RDrawparticles) { e.add_particles(sc) }
+    e.marks_stay(cx.cv.on(.RGore))
     e.add_things(mut cx, mut fr, models, sc, mut mats)?
+    e.add_gore(models, sc)
     e.add_saws(models, sc)
     e.find_marks(models, sc, cx.cv.on(.RDecals))?
     e.find_light(models, sc)

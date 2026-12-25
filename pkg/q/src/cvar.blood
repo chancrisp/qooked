@@ -85,6 +85,7 @@ pub enum Cv {
     JoyExponent
     JoyExponentMove
     JoyDeadzoneTrigger
+    JoyRumble
     MFilter
     // View
     ClRollspeed
@@ -104,6 +105,8 @@ pub enum Cv {
     VIrollLevel
     VIpitchLevel
     VSawshake
+    VShake
+    ClKillfreeze
     VCentermove
     VCenterspeed
     ScrOfsx
@@ -213,6 +216,7 @@ pub enum Cv {
     RDrawviewmodel
     RDrawparticles
     RDecals
+    RGore
     RNovis
     RLerpmodels
     RDynamic
@@ -309,6 +313,7 @@ pub fn cvar_defs() -> Vec<CvarDef> {
         cvar_def(.JoyExponent, "joy_exponent", "2", true, false)
         cvar_def(.JoyExponentMove, "joy_exponent_move", "2", true, false)
         cvar_def(.JoyDeadzoneTrigger, "joy_deadzone_trigger", "0.2", true, false)
+        cvar_def(.JoyRumble, "joy_rumble", "1", true, false)
         cvar_def(.MFilter, "m_filter", "0", true, false)
         // View
         cvar_def(.ClRollspeed, "cl_rollspeed", "200", false, false)
@@ -328,6 +333,8 @@ pub fn cvar_defs() -> Vec<CvarDef> {
         cvar_def(.VIrollLevel, "v_iroll_level", "0.1", false, false)
         cvar_def(.VIpitchLevel, "v_ipitch_level", "0.3", false, false)
         cvar_def(.VSawshake, "v_sawshake", "1", true, false)
+        cvar_def(.VShake, "v_shake", "1", true, false)
+        cvar_def(.ClKillfreeze, "cl_killfreeze", "1", true, false)
         cvar_def(.VCentermove, "v_centermove", "0.15", false, false)
         cvar_def(.VCenterspeed, "v_centerspeed", "500", false, false)
         cvar_def(.ScrOfsx, "scr_ofsx", "0", false, false)
@@ -440,6 +447,7 @@ pub fn cvar_defs() -> Vec<CvarDef> {
         cvar_def(.RDrawviewmodel, "r_drawviewmodel", "1", true, false)
         cvar_def(.RDrawparticles, "r_particles", "1", true, false)
         cvar_def(.RDecals, "r_decals", "1", true, false)
+        cvar_def(.RGore, "r_gore", "1", true, false)
         cvar_def(.RNovis, "r_novis", "0", false, false)
         cvar_def(.RLerpmodels, "r_lerpmodels", "1", false, false)
         cvar_def(.RDynamic, "r_dynamic", "1", false, false)

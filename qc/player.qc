@@ -570,6 +570,9 @@ void(string gibname, float dm) ThrowGib =
 
 void(string gibname, float dm) ThrowHead =
 {
+	// QOOKED: the blood flies away from whoever did it
+	particle (self.origin, normalize (self.origin - damage_attacker.origin) * 4, GORE_TORN, 40);
+
 	setmodel (self, gibname);
 	self.frame = 0;
 	self.nextthink = -1;

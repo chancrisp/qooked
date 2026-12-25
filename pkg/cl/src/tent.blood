@@ -87,10 +87,12 @@ fn parse_tent(mut cx: q.Ctx, mut c: Client, mut r: q.MsgReader) fails { q.Stop }
         particle_effect(mut cx, mut c, org, none, 0, 20)
     } else if kind == q.TE_EXPLOSION {
         particle_explosion(mut cx, mut c, org)
+        blast(mut c, org)
         explosion_light(mut c, org)
         tent_sound(mut c, "weapons/r_exp3.wav", org)
     } else if kind == q.TE_TAREXPLOSION {
         blob_explosion(mut cx, mut c, org)
+        blast(mut c, org)
         tent_sound(mut c, "weapons/r_exp3.wav", org)
     } else if kind == q.TE_LAVASPLASH {
         lava_splash(mut cx, mut c, org)
@@ -102,6 +104,7 @@ fn parse_tent(mut cx: q.Ctx, mut c: Client, mut r: q.MsgReader) fails { q.Stop }
         // A colour range that is cut off never reaches the particles, which count in it.
         if r.bad { return }
         particle_explosion2(mut cx, mut c, org, first, length)
+        blast(mut c, org)
         explosion_light(mut c, org)
         tent_sound(mut c, "weapons/r_exp3.wav", org)
     }

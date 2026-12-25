@@ -23,8 +23,13 @@ pub struct Ctx {
     pub realtime: f64 = 0.0
     /// The length of this frame in seconds (host_frametime), after host_timescale and friends.
     pub frametime: f64 = 0.0
+    /// The same while the world stands still for a moment (cl_killfreeze) and `frametime` says that no time went by, else 0.
+    pub stands: f64 = 0.0
     pub framecount: u64 = 0
 }
+
+/// The length of this frame for whoever turns the view: that goes on when the world stands still.
+pub fn Ctx.looktime(cx: Ctx) -> f64 { if cx.stands > 0.0 { cx.stands } else { cx.frametime } }
 
 pub fn Ctx.new() -> Ctx { Ctx { cv: Cvars.new() } }
 

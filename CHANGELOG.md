@@ -2,6 +2,16 @@
 
 What changed, for people who play Qooked and for those who build on it. The form follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Fights leave traces. Blood, burns and bullet holes stay until the level ends, 2,048 of them; then the oldest fade. Pools grow under the dead, mirror the room while they are wet, and dry. What is torn apart paints walls, floor and ceiling, its pieces splash where they land, and ceilings drip. Options, Graphics, "Lasting blood" turns it off.
+- Explosions shake the view, the more the nearer they are. Your aim stays where it is. Options, Game, "Explosion shake".
+- Gamepads rumble with your shots, hits you take, explosions near you and the chainsaw. Options, Mouse, "Rumble".
+- Playing alone, time stands still for a twentieth of a second when a monster is torn apart. Options, Game, "Kill freeze".
+- "Classic look" turns all four off. Monsters, weapons and damage are as they were.
+
 ## [0.2.0] - 2026-12-24
 
 You have a body now, and the menu fits large screens. Settings and saved games of 0.1.0 go on working.

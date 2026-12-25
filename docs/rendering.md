@@ -113,6 +113,20 @@ solid surfaces. Lava glows and lights its room: its glow is changed by a driftin
 **Post** keeps Quake's darkness: exposure moves within narrow limits (see Balance), bloom only comes from what is really bright, motion blur is short and never touches the gun
 while the camera rests. Settings can turn each part off. With HDR output, paper white stays at `r_sdr_white` nits and only highlights go up to `r_hdr_peak`.
 
+### What a fight leaves behind
+
+Marks (`effects_marks.blood`) are painted into the images of the nearest surface before light falls on them, so blood is lit, mirrored and shaded like the
+wall it lies on. They are a list, not a texture: `fx_mark.frag` works out each splash from its seed. With `r_gore 1` 2,048 of them stay until the map ends,
+with 0 there are 256 for 30 seconds.
+
+The game code says what no client can guess, in the way of the chainsaw: particles of colour 76 mean "died", colour 77 "torn apart". Only Qooked's own
+game code sends them, and `pkg/cl/src/carnage.blood` turns them into `q.Gore` for the scene. `effects_gore.blood` makes pools, splashes and drops of it.
+
+- Marks are drawn from the oldest to the newest, pools last, because they flood what lies there. A pool replaces the relief of the floor: its surface is flat.
+- What would only cost time joins what is there: small stains grow the splash they fall on, a third splash in one place takes over the older of two, and a
+  second body feeds the pool of the first.
+- Cost on an RTX 5070 Ti at 2400 x 1350, ultra, a picture: 0.0 to 0.2 ms after an ordinary kill, 0.8 to 1.3 ms in a room flooded with all 2,048 marks.
+
 ## Balance
 
 The numbers that decide how everything looks together, and why they are what they are. The yardstick was the original game from the same places:

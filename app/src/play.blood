@@ -18,6 +18,7 @@ pub struct Desk {
     pub alive: bool = false
     pace: qooked.pace.Pace = qooked.pace.Pace {}
     speaker: qooked.speaker.Speaker = qooked.speaker.Speaker {}
+    buzz: qooked.rumble.Buzz = qooked.rumble.Buzz {}
     log: qooked.logfile.Log = qooked.logfile.Log {}
     /// Size of the picture in pixels.
     w: u32 = 0
@@ -181,6 +182,7 @@ priv fn Desk.play(mut d: Desk) needs { std.sys.Host, plat.Host, gpu.Vk, render.P
         d.window(left.video)?
         d.picture(now, left.shots)?
         d.speaker.after(mut d.g)
+        d.shake_pad(now)
         if d.bench.on {
             if d.input.hidden { fail Broken { why: "The window was hidden, so there is nothing to measure. Leave it in view while --bench runs." } }
             let done: u64 = d.bench.done.len()
@@ -325,6 +327,16 @@ fn Desk.take_input(mut d: Desk) needs { plat.Host } {
     if ui.take_paste(mut d.g.ui) { ui.paste(mut d.g.ui, latin(plat.Host.clipboard())) }
     d.g.mouse(d.input.dx, d.input.dy)
     d.g.sticks(d.input.pad.lx, d.input.pad.ly, d.input.pad.rx, d.input.pad.ry)
+}
+
+/// The gamepad feels what happened in this frame.
+priv fn Desk.shake_pad(mut d: Desk, now: u64) needs { plat.Host } {
+    let p: plat.PadState = d.input.pad
+    if p.buttons != 0 || p.lt > 0.3 || p.rt > 0.3 || std.f32.abs(p.lx) + std.f32.abs(p.ly) + std.f32.abs(p.rx) + std.f32.abs(p.ry) > 0.4 { d.buzz.in_hand = true }
+    else if d.input.dx != 0.0 || d.input.dy != 0.0 || d.input.is_down(q.K_MOUSE1) { d.buzz.in_hand = false }
+    let plays: bool = p.id != 0 && d.input.focused && ui.wants_mouse(d.g.ui) && !d.bench.on
+    let (low, high): (f32, f32) = if plays { cl.rumble_now(d.g.cx, d.g.cl) } else { (0.0, 0.0) }
+    if d.buzz.step(now, p.id, low, high) is .Some(b) { let _ = plat.Host.rumble(b.pad, b.low, b.high, b.ms) }
 }
 
 /// Text of the desktop in the characters of Quake's font.

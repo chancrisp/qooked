@@ -105,6 +105,8 @@ pub struct Scene {
     pub parts: Vec<Particle> = []
     /// Chainsaws whose engine runs: our own first.
     pub saws: Vec<Saw> = []
+    /// Who died, was torn apart or hit a wall in pieces since the last frame.
+    pub gore: Vec<Gore> = []
     /// Brightness of every light style now. 1.0 is style "m", the normal one.
     pub styles: Vec<f32> = []
     /// CONTENTS_ value at the eye: water, slime and lava tint and blur the picture.

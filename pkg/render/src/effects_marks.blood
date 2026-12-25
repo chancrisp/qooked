@@ -1,4 +1,4 @@
-// Traces of a fight on walls and floors: burns that glow and cool down, bullet holes, blood. Switched by r_decals.
+// Traces of a fight on walls and floors: burns that glow and cool down, bullet holes, blood. Switched by r_decals; with r_gore they stay.
 // The game does not say what was hit. New particles do: a handful that starts at one place is a shot, and the map tells which wall is near.
 // The marks are drawn over the images of the nearest surface before light falls on them, so they are lit like the wall itself.
 namespace render
@@ -7,9 +7,15 @@ namespace render
 pub const MARK_BURN: u32 = 48
 pub const MARK_HOLE: u32 = 49
 pub const MARK_BLOOD: u32 = 50
-priv const MARKS: u64 = 256
+/// How many fit when they stay, and how many when they fade by themselves.
+pub const MARKS: u64 = 2048
+priv const MARKS_FEW: u64 = 256
+/// The oldest so many fade when room for new ones runs out.
+priv const MARKS_GOING: u64 = 128
 priv const MARK_LASTS: f32 = 30.0
 priv const MARK_FADES: f32 = 6.0
+/// Seconds until blood has run down a wall: 0.35 of the 12 that `glow` counts, see fx_mark.frag.
+priv const STREAMS_RUN: f64 = 4.2
 
 @derive(Copy)
 pub struct FxMark { pub item: FxItem, pub born: f64, pub hot: f64 }
@@ -22,6 +28,8 @@ pub struct FxWish { pub at: q.Vec3, pub kind: u32, pub size: f32, pub reach: f32
 priv struct FxHit { pub at: q.Vec3, pub vel: q.Vec3, pub n: f32, pub blood: bool }
 
 pub struct FxMarks {
+    /// r_gore: marks stay until the level ends.
+    pub lasting: bool = false
     /// A ring: the oldest makes room.
     pub ring: Vec<FxMark> = []
     pub next: u64 = 0
@@ -29,12 +37,45 @@ pub struct FxMarks {
     /// Seeds of the particles of the last frame, to know the new ones.
     pub known: Set<u32> = Set.new()
     pub shown: Vec<FxItem> = []
+    /// Pools of this frame: they flood what lies there, so they come last.
+    pub pools: Vec<FxItem> = []
     pub buf: u32 = 0
     pub draw: u32 = 0
     pub apply: u32 = 0
     /// Colour and cover; roughness, metal, heat, cover; tilt of the normal.
     pub img: [u32; 3] = [0; 3]
     pub size: [u32; 2] = [0; 2]
+}
+
+pub fn FxMarks.cap(f: FxMarks) -> u64 { if f.lasting { MARKS } else { MARKS_FEW } }
+
+/// A new mark, in the place of the oldest if all are taken. Returns its place in the ring.
+pub fn FxMarks.keep(mut f: FxMarks, m: FxMark) -> u64 {
+    let at: u64 = f.ring.len()
+    if at < f.cap() { f.ring.push(m) } else {
+        at = f.next
+        f.ring[at] = m
+    }
+    f.next = (at + 1) % f.cap()
+    at
+}
+
+/// The place of the n-th oldest mark.
+pub fn FxMarks.nth(f: FxMarks, n: u64) -> u64 { if f.ring.len() < f.cap() { n } else { (f.next + n) % f.ring.len() } }
+
+/// How much of the n-th oldest mark shows, 0..1.
+pub fn FxMarks.shows(f: FxMarks, n: u64, time: f64) -> f32 {
+    if f.lasting { return std.f32.min((n + 1 + f.cap() - f.ring.len()).to_f32() / MARKS_GOING.to_f32(), 1.0) }
+    let age: f32 = (time - f.ring[f.nth(n)].born).to_f32()
+    std.f32.clamp((MARK_LASTS - age) / MARK_FADES, 0.0, 1.0)
+}
+
+/// Before anything of a frame: do marks stay? The ring has another size then, so a change begins with clean walls.
+pub fn Effects.marks_stay(mut e: Effects, on: bool) {
+    if e.marks.lasting == on { return }
+    e.marks_forget()
+    e.saw.cut_seed = 0
+    e.marks.lasting = on
 }
 
 pub fn Effects.new_marks(mut e: Effects, cx: q.Ctx, mut sh: Shaders) needs { gpu.Vk } fails { RenderError } {
@@ -73,18 +114,32 @@ fn Effects.find_marks(mut e: Effects, models: model.Models, sc: q.Scene, on: boo
         return
     }
     e.note_hits(models.bsps[at], sc)
-    for m in e.marks.ring {
+    let ahead: q.Vec3 = q.angle_vectors(sc.view.angles).forward
+    // The oldest first: new blood lies on old.
+    for n in 0..e.marks.ring.len() {
+        let m: FxMark = e.marks.ring[e.marks.nth(n)]
         let age: f32 = (sc.time - m.born).to_f32()
-        let life: f32 = std.f32.min((MARK_LASTS - age) / MARK_FADES, 1.0)
+        let life: f32 = e.marks.shows(n, sc.time)
         if life <= 0.0 { continue }
         let it: FxItem = m.item
-        if it.pos.sub(sc.view.org).length() > 2500.0 { continue }
+        let off: q.Vec3 = it.pos.sub(sc.view.org)
+        // Too far away, or all of it behind the eye.
+        if off.length() > 2500.0 || off.dot(ahead) < it.size * -1.6 { continue }
         it.life = life
         it.glow = std.f64.exp((sc.time - m.hot) * (0.0 - 0.9)).to_f32()
         // Blood runs down and dries: its age is what the shader needs.
         if it.kind == MARK_BLOOD { it.glow = std.f32.min(age / 12.0, 1.0) }
+        if it.kind == MARK_POOL {
+            let (wide, dry): (f32, f32) = pool_age(age)
+            it.a = bits(wide)
+            it.glow = dry
+            e.marks.pools.push(it)
+            continue
+        }
         e.marks.shown.push(it)
     }
+    for p in e.marks.pools { e.marks.shown.push(p) }
+    e.marks.pools.clear()
     if e.marks.shown.len() > 0 {
         if put_fx(e.marks.buf, gpu.Vk.frame_index().to_u64() * MARKS, e.marks.shown) != 0 { fail RenderError { why: "marks: ${gpu.error_text()}" } }
     }
@@ -150,6 +205,9 @@ priv fn Effects.read_particles(mut e: Effects, b: model.Bsp, sc: q.Scene) {
     }
 }
 
+/// Whether the mark at this place of the ring is among the next to go. New blood does not join it, or it would go as well.
+fn FxMarks.leaving(f: FxMarks, at: u64) -> bool { f.ring.len() == f.cap() && (at + f.cap() - f.next) % f.cap() < f.cap() / 4 }
+
 pub fn Effects.put_mark(mut e: Effects, kind: u32, at: q.Vec3, normal: q.Vec3, size: f32, time: f64) {
     // The same place again, as under a lightning beam: only heat it up.
     for m in mut e.marks.ring {
@@ -158,10 +216,41 @@ pub fn Effects.put_mark(mut e: Effects, kind: u32, at: q.Vec3, normal: q.Vec3, s
             return
         }
     }
+    if e.marks.lasting && kind == MARK_BLOOD && (size < 9.0 && e.soaks_in(at, normal, size) || size >= 9.0 && e.covers(at, normal, size, time)) { return }
     let seed: u32 = fx_mix(at.x.to_bits() ^ at.z.to_bits(), at.y.to_bits() ^ (time * 60.0).to_u64().to_u32())
-    let m: FxMark = FxMark { item: FxItem { pos: at, dir: normal, size, kind, seed }, born: time, hot: time }
-    if e.marks.ring.len() < MARKS { e.marks.ring.push(m) } else { e.marks.ring[e.marks.next] = m }
-    e.marks.next = (e.marks.next + 1) % MARKS
+    let _ = e.marks.keep(FxMark { item: FxItem { pos: at, dir: normal, size, kind, seed }, born: time, hot: time })
+}
+
+/// Where two splashes lie on each other already, a third one takes the place of the older: more layers cost time and show nothing.
+priv fn Effects.covers(mut e: Effects, at: q.Vec3, normal: q.Vec3, size: f32, time: f64) -> bool {
+    let there: u32 = 0
+    let oldest: u64 = 0
+    for i in 0..e.marks.ring.len() {
+        let m: FxMark = e.marks.ring[i]
+        if m.item.kind != MARK_BLOOD || m.item.size < 9.0 || m.item.dir.dot(normal) < 0.95 || e.marks.leaving(i) { continue }
+        let off: q.Vec3 = at.sub(m.item.pos)
+        if off.length() > 0.5 * std.f32.max(m.item.size, size) || std.f32.abs(off.dot(normal)) > 2.0 { continue }
+        if there == 0 || m.born < e.marks.ring[oldest].born { oldest = i }
+        there += 1
+    }
+    if there < 2 { return false }
+    // It stays where it is and as it looks, only fresh again and as large as the larger of both. Streams that have run stay.
+    e.marks.ring[oldest].born = std.f64.max(e.marks.ring[oldest].born, time - STREAMS_RUN)
+    e.marks.ring[oldest].item.size = std.f32.max(e.marks.ring[oldest].item.size, size)
+    true
+}
+
+/// A small stain on blood that lies there already makes it larger, and takes no place in the ring. The chainsaw alone throws sixty in a second.
+priv fn Effects.soaks_in(mut e: Effects, at: q.Vec3, normal: q.Vec3, size: f32) -> bool {
+    for i in 0..e.marks.ring.len() {
+        let m: FxItem = e.marks.ring[i].item
+        if m.kind != MARK_BLOOD && m.kind != MARK_POOL { continue }
+        let off: q.Vec3 = at.sub(m.pos)
+        if off.length() > m.size * 0.55 || m.dir.dot(normal) < 0.95 || std.f32.abs(off.dot(normal)) > 2.0 || e.marks.leaving(i) { continue }
+        if m.kind == MARK_BLOOD { e.marks.ring[i].item.size = std.f32.max(m.size, std.f32.min(m.size + 0.06 * size, 22.0)) }
+        return true
+    }
+    false
 }
 
 /// The nearest wall around a place: six ways along the axes and eight between them.
@@ -189,7 +278,7 @@ priv fn nearest_wall(b: model.Bsp, p: q.Vec3, reach: f32) -> Option<(q.Vec3, q.V
 }
 
 /// The first wall of the map between two places: where, and its normal. Nothing if the start lies in a wall.
-priv fn trace_wall(b: model.Bsp, from: q.Vec3, to: q.Vec3) -> Option<(q.Vec3, q.Vec3)> {
+fn trace_wall(b: model.Bsp, from: q.Vec3, to: q.Vec3) -> Option<(q.Vec3, q.Vec3)> {
     if b.nodes.is_empty() || b.leafs[b.leaf_at(from)].contents == q.CONTENTS_SOLID { return .None }
     b.first_solid(0, from, to, q.v3(0.0, 0.0, 1.0))
 }

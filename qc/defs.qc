@@ -327,6 +327,9 @@ void		end_sys_fields;			// flag for structure dumping
 // QOOKED: the chainsaw takes the one weapon bit Quake left free. It fits the byte in which the engine sends the held weapon.
 #define IT_CHAINSAW				128
 #define IT_MELEE				4224	// IT_AXE + IT_CHAINSAW: needs no ammo
+// QOOKED: colours of particles that tell the client where somebody died and where one was torn apart. Other engines show blood.
+#define GORE_DIED				76
+#define GORE_TORN				77
 
 #define IT_SHELLS				256
 #define IT_NAILS				512

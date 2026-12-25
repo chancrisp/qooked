@@ -16,6 +16,7 @@ fn view_trace(mut g: Rig, demo: str) -> str fails { q.Stop } {
     g.cx.rng.seed = 1
     // What the reference has without settings.
     g.cx.cv.set(.VGunkick, "1")
+    g.cx.cv.set(.VShake, "0")
     g.cx.cv.set(.RLerplightstyles, "0")
     command(mut g, "playdemo $demo")?
     let s: q.Scene = q.Scene {}

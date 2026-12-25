@@ -74,3 +74,61 @@ test "the ring of marks holds 256, the oldest makes room" {
         assert first > 14.0
     }
 }
+
+/// A mark that somebody else made, `i` places along a line.
+fn fx_mark_at(i: u32, born: f64) -> FxMark { FxMark { item: FxItem { pos: q.v3(i.to_f32() * 40.0, 0.0, 0.0), dir: q.v3(0.0, 0.0, 1.0), size: 10.0, kind: MARK_BLOOD, seed: i }, born, hot: born } }
+
+test "marks go after 30 seconds, or stay for good" {
+    let e: Effects = Effects {}
+    let _ = e.marks.keep(fx_mark_at(0, 10.0))
+    assert e.marks.shows(0, 11.0) == 1.0 && e.marks.shows(0, 37.0) < 0.6 && e.marks.shows(0, 41.0) == 0.0
+    e.marks_stay(true)
+    assert e.marks.ring.is_empty()
+    let _ = e.marks.keep(fx_mark_at(0, 10.0))
+    assert e.marks.shows(0, 610.0) == 1.0
+    // Every frame says it again, and only a change takes them away.
+    e.marks_stay(true)
+    assert e.marks.ring.len() == 1
+    e.marks_stay(false)
+    assert e.marks.ring.is_empty()
+}
+
+test "2,048 marks stay, and the oldest fade before they make room" {
+    let e: Effects = Effects {}
+    e.marks_stay(true)
+    for i in 0u32..1900 { let _ = e.marks.keep(fx_mark_at(i, 10.0)) }
+    assert e.marks.shows(0, 20.0) == 1.0
+    for i in 1900u32..2048 { let _ = e.marks.keep(fx_mark_at(i, 10.0)) }
+    assert e.marks.ring.len() == 2048 && e.marks.shows(0, 20.0) < 0.02 && e.marks.shows(200, 20.0) == 1.0
+    for i in 2048u32..2100 { assert e.marks.keep(fx_mark_at(i, 10.0)) == (i - 2048).to_u64() }
+    // The oldest is now number 52, the newest the last.
+    assert e.marks.ring.len() == 2048 && e.marks.ring[e.marks.nth(0)].item.seed == 52 && e.marks.ring[e.marks.nth(2047)].item.seed == 2099
+}
+
+test "new blood does not join what is about to go" {
+    let e: Effects = Effects {}
+    e.marks_stay(true)
+    let up: q.Vec3 = q.v3(0.0, 0.0, 1.0)
+    e.put_mark(MARK_BLOOD, q.Vec3 {}, up, 15.0, 10.0)
+    for i in 1u32..2048 { let _ = e.marks.keep(fx_mark_at(i, 10.0)) }
+    assert e.marks.leaving(0) && e.marks.leaving(511) && !e.marks.leaving(512)
+    // It takes the place of the oldest, which is the splash itself, and is the newest now.
+    e.put_mark(MARK_BLOOD, q.v3(3.0, 0.0, 0.0), up, 4.0, 60.0)
+    assert e.marks.ring[0].item.size == 4.0 && !e.marks.leaving(0)
+}
+
+test "a small stain soaks into the blood that lies there" {
+    let e: Effects = Effects {}
+    e.marks_stay(true)
+    let up: q.Vec3 = q.v3(0.0, 0.0, 1.0)
+    e.put_mark(MARK_BLOOD, q.Vec3 {}, up, 15.0, 10.0)
+    e.put_mark(MARK_BLOOD, q.v3(3.0, 0.0, 0.0), up, 4.0, 10.5)
+    assert e.marks.ring.len() == 1 && e.marks.ring[0].item.size > 15.0
+    for _ in 0..1000 { e.put_mark(MARK_BLOOD, q.v3(2.0, 1.0, 0.0), up, 4.0, 11.0) }
+    assert e.marks.ring.len() == 1 && e.marks.ring[0].item.size <= 22.0
+    // Beside it, on the wall next to it, and on a floor below it is another place.
+    e.put_mark(MARK_BLOOD, q.v3(40.0, 0.0, 0.0), up, 4.0, 12.0)
+    e.put_mark(MARK_BLOOD, q.v3(3.0, 0.0, 0.0), q.v3(1.0, 0.0, 0.0), 4.0, 12.0)
+    e.put_mark(MARK_BLOOD, q.v3(3.0, 0.0, -8.0), up, 4.0, 12.0)
+    assert e.marks.ring.len() == 4
+}

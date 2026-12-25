@@ -1,0 +1,40 @@
+// When the gamepad is told to shake. SDL forgets the last order with every new one and stops by itself when its time is over, so the order is
+// said again before that, and only when something changed in between.
+namespace qooked.rumble
+
+/// Orders last so long, and are renewed after so long, in nanoseconds.
+const LASTS_MS: u32 = 160
+const AGAIN: u64 = 90_000_000
+/// A change that hands do not feel.
+const FINE: f32 = 0.04
+
+@derive(Copy, Eq, Show)
+pub struct Order { pub pad: u32, pub low: f32, pub high: f32, pub ms: u32 }
+
+@derive(Copy)
+pub struct Buzz {
+    /// The gamepad was the last thing that the player touched. One that lies on the desk stays silent.
+    pub in_hand: bool = false
+    pad: u32 = 0
+    low: f32 = 0.0
+    high: f32 = 0.0
+    said: u64 = 0
+}
+
+/// What to tell the gamepad now, if anything. `low` and `high` are 0..1.
+pub fn Buzz.step(mut b: Buzz, now: u64, pad: u32, low: f32, high: f32) -> Option<Order> {
+    // Another one, or none: the old one stops by itself.
+    if pad != b.pad { b = Buzz { in_hand: b.in_hand, pad } }
+    if pad == 0 { return .None }
+    let (l, h): (f32, f32) = if b.in_hand { (low, high) } else { (0.0, 0.0) }
+    if l < 0.02 && h < 0.02 { l = 0.0; h = 0.0 }
+    let quiet: bool = l == 0.0 && h == 0.0
+    let was_quiet: bool = b.low == 0.0 && b.high == 0.0
+    if quiet && was_quiet { return .None }
+    let same: bool = std.f32.abs(l - b.low) < FINE && std.f32.abs(h - b.high) < FINE
+    if same && !quiet && now - b.said < AGAIN { return .None }
+    b.low = l
+    b.high = h
+    b.said = now
+    .Some(Order { pad, low: l, high: h, ms: if quiet { 0 } else { LASTS_MS } })
+}

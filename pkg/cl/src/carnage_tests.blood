@@ -1,0 +1,208 @@
+// Bodies, meat, the shaking view and what the hands feel, on a client that is told everything by hand.
+namespace cl
+
+/// A client in the map lq_e1m2 with a soldier as entity 1, `org` its place.
+fn gore_rig(org: q.Vec3) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let g: Rig = rig("lq_e1m2", "demo3.dem")?
+    g.c.st.worldmodel = g.c.models.load_world(mut g.cx, "maps/lq_e1m2.bsp")
+    g.c.st.saw_model = .Some(0)
+    let m: u32 = g.c.models.load(mut g.cx, "progs/soldier.mdl")
+    g.c.ents = [Ent {}, Ent {}]
+    g.c.ents[1].model = .Some(m)
+    g.c.st.time = 10.0
+    place(mut g.c, 1, org)
+    g
+}
+/// A new message with the entity `i` at `org`.
+fn place(mut c: Client, i: u64, org: q.Vec3) {
+    c.st.mtime[1] = c.st.mtime[0]
+    c.st.mtime[0] = c.st.time
+    c.ents[i].msgtime = c.st.time
+    c.ents[i].msg_origins[1] = c.ents[i].msg_origins[0]
+    c.ents[i].msg_origins[0] = org
+    c.ents[i].origin = org
+}
+/// Lets `seconds` pass with a message each frame, the entity in sight or not, and counts what comes out.
+fn wait(mut g: Rig, seconds: f64, org: q.Vec3, there: bool, mut pools: u64, mut splats: u64, mut torn: u64) {
+    let end: f64 = g.c.st.time + seconds
+    while g.c.st.time < end {
+        g.c.st.time += 0.02
+        if there { place(mut g.c, 1, org) } else { g.c.st.mtime[0] = g.c.st.time }
+        gore_step(g.cx, mut g.c)
+        for x in g.c.v.gore.out { match x.kind { .Pool => { pools += 1 }, .Splat => { splats += 1 }, .Torn => { torn += 1 } } }
+    }
+}
+/// The start of the player: air above a floor.
+const HERE: q.Vec3 = q.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+fn start_of(c: Client) -> q.Vec3 {
+    let .Some(w) = c.st.worldmodel else { return HERE }
+    let .Some(b) = c.models.bsp_of(w) else { return HERE }
+    let text: str = c.models.bsps[b.to_u64()].entities.clone()
+    let at: u64 = text.find("info_player_start") ?? return HERE
+    let open: u64 = 0
+    for i in 0..at { if text.byte(i) == '{' { open = i } }
+    let key: u64 = text.find_from("\"origin\" \"", open) ?? return HERE
+    let end: u64 = text.find_from("\"", key + 10) ?? return HERE
+    let line: str = text[key + 10..end].clone()
+    let p: Vec<str> = line.split(" ")
+    q.v3(q.atof(p[0].clone()).to_f32(), q.atof(p[1].clone()).to_f32(), q.atof(p[2].clone()).to_f32() + 4.0)
+}
+
+test "a body gets one pool when it rests, and none while it falls" {
+    provide { std.sys.Host } {
+        let g: Rig = gore_rig(HERE)?
+        let at: q.Vec3 = start_of(g.c)
+        place(mut g.c, 1, at)
+        let (pools, splats, torn): (u64, u64, u64) = (0, 0, 0)
+        assert gore_note(mut g.c, at, q.Vec3 {}, 76)
+        for i in 0..20 { wait(mut g, 0.1, at.add(q.v3(i.to_f32(), 0.0, 0.0)), true, mut pools, mut splats, mut torn) }
+        assert pools == 0 && g.c.v.gore.bodies.len() == 1
+        let lies: q.Vec3 = at.add(q.v3(19.0, 0.0, 0.0))
+        wait(mut g, 0.5, lies, true, mut pools, mut splats, mut torn)
+        assert pools == 1 && g.c.v.gore.bodies.is_empty()
+        wait(mut g, 3.0, lies, true, mut pools, mut splats, mut torn)
+        assert pools == 1 && splats == 0 && torn == 0 && !take_torn(mut g.c)
+    }
+}
+
+test "a player who comes back to life elsewhere stands in no pool of his own" {
+    provide { std.sys.Host } {
+        let g: Rig = gore_rig(HERE)?
+        let at: q.Vec3 = start_of(g.c)
+        place(mut g.c, 1, at)
+        let (pools, splats, torn): (u64, u64, u64) = (0, 0, 0)
+        assert gore_note(mut g.c, at, q.Vec3 {}, 76)
+        wait(mut g, 0.2, at, true, mut pools, mut splats, mut torn)
+        assert g.c.v.gore.bodies.len() == 1
+        wait(mut g, 3.0, at.add(q.v3(0.0, 0.0, 200.0)), true, mut pools, mut splats, mut torn)
+        assert pools == 0 && g.c.v.gore.bodies.is_empty()
+    }
+}
+
+test "the pool lies under the body and not where it stood" {
+    provide { std.sys.Host } {
+        let g: Rig = gore_rig(HERE)?
+        let at: q.Vec3 = start_of(g.c)
+        // The pose of the soldier that lies: the lowest of all.
+        let m: u32 = g.c.ents[1].model ?? 0
+        let .Alias { at: a } = g.c.models.list[m.to_u64()].what else { assert false; return }
+        let low: u64 = 0
+        for f in 0..g.c.models.alias[a].frames.len() { if g.c.models.alias[a].frames[f].bmax.z < g.c.models.alias[a].frames[low].bmax.z { low = f } }
+        let b: Body = Body { ent: 1, model: m, org: at, yaw: 0.0, frame: low.to_i32(), born: 0.0, still: 0.0, seen: 0.0 }
+        let one: q.Gore = pool_of(g.c, b) ?? q.Gore { kind: .Torn, org: at }
+        let lo: q.Vec3 = g.c.models.alias[a].frames[low].bmin
+        let hi: q.Vec3 = g.c.models.alias[a].frames[low].bmax
+        assert one.kind == .Pool && one.size >= 22.0 && one.size <= 48.0
+        assert std.f32.abs(one.org.x - at.x - (lo.x + hi.x) * 0.5) < 0.01 && std.f32.abs(one.org.y - at.y - (lo.y + hi.y) * 0.5) < 0.01
+    }
+}
+
+test "a body that goes out of sight still gets its pool, once" {
+    provide { std.sys.Host } {
+        let g: Rig = gore_rig(HERE)?
+        let at: q.Vec3 = start_of(g.c)
+        place(mut g.c, 1, at)
+        let (pools, splats, torn): (u64, u64, u64) = (0, 0, 0)
+        assert gore_note(mut g.c, at, q.Vec3 {}, 76)
+        wait(mut g, 0.1, at, true, mut pools, mut splats, mut torn)
+        g.c.ents[1].model = .None
+        wait(mut g, 0.8, at, false, mut pools, mut splats, mut torn)
+        assert pools == 0
+        wait(mut g, 5.0, at, false, mut pools, mut splats, mut torn)
+        assert pools == 1
+    }
+}
+
+test "who is torn apart leaves no body, and the host hears of it once" {
+    provide { std.sys.Host } {
+        let g: Rig = gore_rig(HERE)?
+        let at: q.Vec3 = start_of(g.c)
+        place(mut g.c, 1, at)
+        let (pools, splats, torn): (u64, u64, u64) = (0, 0, 0)
+        assert gore_note(mut g.c, at, q.Vec3 {}, 76) && gore_note(mut g.c, at, q.v3(4.0, 0.0, 0.0), 77)
+        wait(mut g, 3.0, at, true, mut pools, mut splats, mut torn)
+        assert pools == 0 && torn == 1
+        assert take_torn(mut g.c) && !take_torn(mut g.c)
+        // The common colours of blood stay what they are, and a game without our code has no signals.
+        assert !gore_note(mut g.c, at, q.Vec3 {}, 73)
+        g.c.st.saw_model = .None
+        assert !gore_note(mut g.c, at, q.Vec3 {}, 76)
+    }
+}
+
+test "meat leaves a splash where its curve breaks" {
+    provide { std.sys.Host } {
+        let g: Rig = gore_rig(HERE)?
+        g.c.ents[1].model = .Some(g.c.models.load(mut g.cx, "progs/gib1.mdl"))
+        let p: q.Vec3 = q.v3(0.0, 0.0, 200.0)
+        let v: q.Vec3 = q.v3(200.0, 0.0, 100.0)
+        let found: Vec<q.Gore> = []
+        for _ in 0..80 {
+            g.c.st.time += 0.02
+            v.z -= 800.0 * 0.02
+            p = p.ma(0.02, v)
+            if p.z < 100.0 && v.z < 0.0 { v.z *= -0.5; v.x *= 0.7 }
+            place(mut g.c, 1, p)
+            gore_step(g.cx, mut g.c)
+            for x in g.c.v.gore.out { found.push(x) }
+        }
+        assert found.len() >= 1 && found.len() <= 4
+        assert found[0].kind == .Splat && found[0].dir.z < -0.5 && found[0].dir.x > 0.2 && found[0].org.z < 125.0
+    }
+}
+
+/// The largest turn of the view after a blast at `far` units, and what is left of it after a second.
+fn shaken(far: f32, setting: str) -> (f32, f32) {
+    let cx: q.Ctx = q.Ctx.new()
+    cx.cv.set(.VShake, setting)
+    let c: Client = Client.new()
+    c.st.time = 5.0
+    c.v.gore.time = 5.0
+    let eyes: q.Vec3 = c.st.viewangles
+    blast(mut c, c.eye.add(q.v3(far, 0.0, 0.0)))
+    let most: f32 = 0.0
+    for _ in 0..100 {
+        c.st.time += 0.01
+        gore_step(cx, mut c)
+        most = std.f32.max(most, c.v.gore.shake.length())
+    }
+    assert c.st.viewangles.same(eyes)
+    (most, c.v.gore.shake.length())
+}
+
+test "explosions shake the view, the near ones more, and never for long" {
+    let (near, rest): (f32, f32) = shaken(80.0, "1")
+    let (far, _): (f32, f32) = shaken(400.0, "1")
+    assert near > 1.0 && near <= 3.51 && rest < 0.06
+    assert far > 0.02 && far < near * 0.35
+    assert shaken(600.0, "1").0 == 0.0 && shaken(5000.0, "1").0 == 0.0
+    assert shaken(80.0, "0").0 == 0.0
+    let half: f32 = shaken(80.0, "0.5").0
+    assert std.f32.abs(half - near * 0.5) < 0.01
+    // In the middle of it, and ten at once.
+    assert shaken(0.0, "1").0 <= 3.51
+}
+
+test "the strongest feeling wins, fades, and joy_rumble scales it" {
+    let cx: q.Ctx = q.Ctx.new()
+    let c: Client = Client.new()
+    c.cls.signon = SIGNONS
+    c.st.time = 5.0
+    c.v.gore.time = 5.0
+    assert rumble_now(cx, c).0 == 0.0
+    feel(mut c, 0.2, 0.7, 1.0)
+    feel(mut c, 0.6, 0.1, 1.0)
+    let (low, high): (f32, f32) = rumble_now(cx, c)
+    assert low == 0.6 && high == 0.7
+    c.st.time = 5.75
+    assert std.f32.abs(rumble_now(cx, c).0 - 0.3) < 0.01
+    c.st.time = 5.0
+    cx.cv.set(.JoyRumble, "0.5")
+    assert std.f32.abs(rumble_now(cx, c).1 - 0.35) < 0.001
+    c.st.paused = true
+    assert rumble_now(cx, c).1 == 0.0
+    c.st.paused = false
+    c.st.time = 7.0
+    gore_step(cx, mut c)
+    assert c.v.gore.feels.is_empty() && rumble_now(cx, c).0 == 0.0
+}

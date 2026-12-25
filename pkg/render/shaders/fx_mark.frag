@@ -28,7 +28,8 @@ void main() {
   uint fl = uint(FETCH(F.img.gb_surface, px).a * 255.0 + 0.5);
   if (z >= SKY_Z * 0.5 || (fl & (GB_GUN | GB_MODEL | GB_LIQUID)) != 0) discard;
   vec3 at = px_pos(px, z) - p.pos;
-  if (abs(dot(at, p.dir)) > max(1.5, 0.12 * p.size)) discard;
+  // A pool stays on its floor and does not climb the next step.
+  if (abs(dot(at, p.dir)) > (p.kind == 52u ? 2.0 : max(1.5, 0.12 * p.size))) discard;
   if (dot(oct_decode(FETCH(F.img.gb_normal, px).zw), p.dir) < 0.6) discard;
   vec2 c = vec2(dot(at, i_x), dot(at, i_y)) / p.size;
   float r = length(c);
@@ -37,7 +38,7 @@ void main() {
   float px_size = z * 2.0 * F.tan_y / float(F.size.y) / p.size;      // a pixel in units of the mark
   vec4 n = fx_noise(vec3(c * 0.45, 0) + off), f = fx_noise(vec3(c * 1.3, 0) + off.zxy);
   vec3 color = vec3(0), tilt = vec3(0);
-  float cover = 0.0, rough = 0.9, heat = 0.0;
+  float cover = 0.0, rough = 0.9, heat = 0.0, level = 0.0;
   if (p.kind == 48u) {                             // soot, thrown outward in streaks, with embers in the middle
     float a = atan(c.y, c.x);
     float streak = fx_noise(vec3(cos(a) * 0.55, sin(a) * 0.55, r * 0.16) + off).r;
@@ -76,17 +77,40 @@ void main() {
     rough = steel ? mix(0.35, 0.8, groove) : 0.92;
     tilt = i_x * sign(x) * (-0.9 * smoothstep(0.1, 0.6, d) * smoothstep(1.15, 0.8, d) + 0.5 * lip) * seen;
     heat = wood ? 0.0 : p.glow * p.glow * (steel ? 1.0 : 0.75) * smoothstep(1.0, 0.2, d) * (0.55 + 0.45 * comb);
+  } else if (p.kind == 52u) {                      // a pool under a body: it spreads, mirrors the room while it is wet, and dries from its rim
+    float a = atan(c.y, c.x);
+    float lobes = fx_noise(vec3(cos(a) * 0.30, sin(a) * 0.30, 0.2) + off).r - 0.5;
+    float small = fx_noise(vec3(cos(a) * 0.95, sin(a) * 0.95, 0.6) + off.yzx).g - 0.5;
+    float rim = 0.74 * uintBitsToFloat(p.a) * (1.0 + 0.85 * lobes + 0.22 * small);
+    float in_by = (min(rim, 0.97) - r) * p.size;                      // units from the rim
+    float edge = clamp(px_size * p.size, 0.12, 4.0);
+    cover = smoothstep(-0.5 * edge, 0.5 * edge, in_by);
+    float deep = 1.0 - exp(-max(in_by, 0.0) / 2.6);
+    float dry = clamp(p.glow * 1.7 - 0.7 * deep + 0.25 * (f.r - 0.5), 0.0, 1.0) * step(0.001, p.glow);
+    vec3 fresh = mix(vec3(0.40, 0.030, 0.022), vec3(0.185, 0.010, 0.009), deep);
+    vec3 old = mix(vec3(0.17, 0.040, 0.026), vec3(0.105, 0.018, 0.014), deep) * (0.85 + 0.3 * n.r);
+    color = mix(fresh, old, dry);
+    cover *= mix(0.90, 0.985, deep);
+    rough = mix(0.08, 0.72, smoothstep(0.0, 0.8, dry));
+    // It fills the joints and dents of the floor. Its rim stands up a little and catches the lamps.
+    vec3 floor_n = oct_decode(FETCH(F.img.gb_normal, px).xy);
+    vec3 outward = r > 1e-3 ? (i_x * c.x + i_y * c.y) / r : vec3(0);
+    float seen = clamp(1.6 / max(px_size * p.size, 1e-3) - 0.4, 0.0, 1.0);
+    tilt = ((p.dir - floor_n) * mix(0.95, 0.35, dry) + outward * 0.55 * smoothstep(1.8, 0.1, in_by) * (1.0 - 0.8 * dry) * seen) * cover;
+    level = cover;                                 // the surface of what lies below is gone, also that of another pool
   } else {                                         // blood: a splash with fingers, drops around it, streams on walls
     float dry = p.glow;
     float a = atan(c.y, c.x);
     float finger = fx_noise(vec3(cos(a) * 0.62, sin(a) * 0.62, 0.3) + off).r;
     float body = 0.50 * (0.70 + 0.55 * finger) - r + (n.r - 0.5) * 0.55 + (f.r - 0.5) * 0.35;
     float drops = 0.0;
-    for (uint k = 0u; k < 7u; k++) {
+    bool full = body > 0.2;                        // drops and streams would change nothing here
+    if (!full && r > 0.35) for (uint k = 0u; k < 7u; k++) {
       float da = 6.2832 * fx_unit(p.seed, 30u + k), dr = 0.45 + 0.45 * fx_unit(p.seed, 40u + k), ds = 0.03 + 0.06 * sq(fx_unit(p.seed, 50u + k));
       drops = max(drops, 1.0 - length((c - vec2(cos(da), sin(da)) * dr) / ds));
     }
-    if (abs(p.dir.z) < 0.7) for (uint k = 0u; k < 5u; k++) {
+    // Streams begin in the middle and run down: nothing to look for elsewhere.
+    if (!full && abs(p.dir.z) < 0.7 && c.y < 0.1 && abs(c.x) < 0.5) for (uint k = 0u; k < 5u; k++) {
       float x = (fx_unit(p.seed, 60u + k) - 0.5) * 0.7, len = (0.25 + 0.65 * fx_unit(p.seed, 70u + k)) * smoothstep(0.0, 0.35, dry);
       float w = 0.022 + 0.02 * fx_unit(p.seed, 80u + k), wob = (fx_noise(vec3(x, c.y * 0.4, 0.5) + off).r - 0.5) * 0.12;
       float y = clamp(c.y, -len, 0.0);
@@ -103,5 +127,5 @@ void main() {
   if (cover < 0.004 && heat < 0.004) discard;
   o_color = vec4(color * cover, cover);
   o_surface = vec4(rough * cover, 0.0, heat, cover);
-  o_tilt = vec4(tilt * p.life, 0.0);
+  o_tilt = vec4(tilt * p.life, level * p.life);    // tilts add up, except on a pool
 }

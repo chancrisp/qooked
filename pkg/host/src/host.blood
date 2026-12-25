@@ -67,6 +67,9 @@ pub struct Game {
     pub paced: bool = false
 
     oldrealtime: f64 = 0.0
+    /// Seconds that the world still stands because somebody was torn apart (cl_killfreeze), and when it last stopped.
+    hold: f64 = 0.0
+    held_at: f64 = -1.0
     /// Time that the server has not simulated yet (host_netinterval of vkQuake).
     accum: f64 = 0.0
     /// Aliases and files that ran in this frame, against endless loops.

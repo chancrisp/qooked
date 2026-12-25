@@ -106,6 +106,10 @@ void(entity targ, entity attacker) Killed =
 		WriteByte (MSG_ALL, SVC_KILLEDMONSTER);
 	}
 
+	// QOOKED: a pool of blood grows where the body comes to rest
+	if (self.flags & (FL_MONSTER | FL_CLIENT))
+		particle (self.origin, '0 0 0', GORE_DIED, 20);
+
 	ClientObituary(self, attacker);
 
 	self.takedamage = DAMAGE_NO;

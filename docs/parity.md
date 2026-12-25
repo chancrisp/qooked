@@ -96,6 +96,7 @@ the track number). Volume is 0 to 1 as f32. A missing sound file changes nothing
   radius, die, decay, minlight, colour (3 f32).
 - `styles` (hash): `d_lightstylevalue[0..64]` as i32. `blend` (hash): `v_blend`, 4 f32.
 - `stats` (hash): the 32 numbers of `cl.stats`, then `cl.items`, `cl.intermission`, `cl.onground`, `cl.inwater` as i32.
+- Qooked's side runs with `v_shake 0` (`Game.like_reference`), because its view shakes near explosions and that of 1996 does not.
 - `gun` is `model:frame:statics`: the weapon in view (`-` for none), its frame, and how many static entities the view reached. The last
   depends on the visibility code of the renderer; ignore it if yours differs.
 - The seed at this moment.

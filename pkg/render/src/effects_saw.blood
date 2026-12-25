@@ -20,11 +20,12 @@ pub const MARK_CUT: u32 = 51
 pub const INST_SAW: u32 = 32
 pub const INST_SINK: u32 = 64
 
-priv const SAW_BITS: u64 = 900
+/// A burst of blood has more than a hundred.
+priv const SAW_BITS: u64 = 1500
 priv const CHAIN_PIECES: u32 = 12
 
 @derive(Copy)
-priv struct SawBit {
+struct SawBit {
     pub item: FxItem
     pub age: f32 = 0.0
     pub lasts: f32 = 1.0
@@ -102,18 +103,18 @@ pub fn Effects.saw_forget(mut e: Effects) {
 }
 
 /// How many things of `rate` per second begin in this frame.
-priv fn Effects.saw_some(mut e: Effects, rate: f32, dt: f32) -> u32 {
+fn Effects.saw_some(mut e: Effects, rate: f32, dt: f32) -> u32 {
     e.saw.count = e.saw.count.wrapping_add(1)
     std.f32.max(rate * dt + fx_rnd(e.saw.count, 77), 0.0).to_u32()
 }
-priv fn Effects.saw_seed(mut e: Effects) -> u32 {
+fn Effects.saw_seed(mut e: Effects) -> u32 {
     e.saw.count = e.saw.count.wrapping_add(1)
     fx_mix(e.saw.count, 0x5a3)
 }
-priv fn Effects.saw_put(mut e: Effects, b: SawBit) { if e.saw.bits.len() < SAW_BITS { e.saw.bits.push(b) } }
+fn Effects.saw_put(mut e: Effects, b: SawBit) { if e.saw.bits.len() < SAW_BITS { e.saw.bits.push(b) } }
 
 /// Somewhere in a ball.
-priv fn fx_ball(seed: u32, n: u32) -> q.Vec3 { q.v3(fx_both(seed, n), fx_both(seed, n + 1), fx_both(seed, n + 2)) }
+fn fx_ball(seed: u32, n: u32) -> q.Vec3 { q.v3(fx_both(seed, n), fx_both(seed, n + 1), fx_both(seed, n + 2)) }
 
 /// The teeth run too fast to be seen: a band of steel around the bar.
 priv fn Effects.saw_chain(mut e: Effects, s: q.Saw) {
@@ -315,14 +316,7 @@ priv fn Effects.saw_cut(mut e: Effects, s: q.Saw, time: f64, dt: f32) {
     }
     let seed: u32 = e.saw_seed() | 1
     let m: FxMark = FxMark { item: FxItem { pos: s.wall, dir: s.normal, size: 5.0, color: way, kind: MARK_CUT, seed, a: s.stuff.tag().to_u32() }, born: time, hot: time }
-    if e.marks.ring.len() < MARKS {
-        e.saw.cut = e.marks.ring.len()
-        e.marks.ring.push(m)
-    } else {
-        e.saw.cut = e.marks.next
-        e.marks.ring[e.marks.next] = m
-    }
-    e.marks.next = (e.marks.next + 1) % MARKS
+    e.saw.cut = e.marks.keep(m)
     e.saw.cut_seed = seed
     e.saw.cut_time = time
 }
