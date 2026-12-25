@@ -1,0 +1,338 @@
+// Pieces of bodies as things with weight. Each has some corners that stick out most; where one of them meets the map, a door or a lift,
+// it is pushed back, slowed by friction and turned. Pieces do not feel each other. A piece that lies still costs nothing.
+namespace cl
+
+/// Steps of the reckoning in seconds, and the most of them in a frame.
+const LIMB_STEP: f32 = 0.008333333
+const LIMB_STEPS: u32 = 8
+/// It sleeps when it was so slow for so long.
+const LIMB_CALM: f32 = 0.35
+/// What still trembles after this time is held faster and faster.
+const LIMB_TIRES: f32 = 4.0
+/// Nothing is pushed over for longer than this.
+const LIMB_TIPS: f32 = 2.5
+/// So long a stump pumps, and a piece is wet, in seconds.
+const STUMP_PUMPS: f32 = 3.6
+const LIMB_WET: f32 = 18.0
+const LIMB_DRIES: f32 = 50.0
+
+/// Where it was cut: in its own space, and which way the section faces.
+@derive(Copy)
+pub struct Wound { pub at: q.Vec3, pub out: q.Vec3, pub area: f32, pub since: f64 }
+
+pub struct Limb {
+    /// Its place in `Models.cuts`, and a number that no other piece had.
+    pub slot: u64
+    pub serial: u32
+    /// Model, skin and colours of whom it belonged to.
+    pub look: q.DrawEnt
+    /// The entity that it is a part of.
+    pub ent: u64
+    pub pos: q.Vec3
+    /// Where its own x, y and z axes point.
+    pub turn: [q.Vec3; 3] = [q.Vec3 { x: 1.0 }, q.Vec3 { y: 1.0 }, q.Vec3 { z: 1.0 }]
+    pub vel: q.Vec3 = q.Vec3 {}
+    /// Radians per second around an axis of the world.
+    pub spin: q.Vec3 = q.Vec3 {}
+    /// Box around it, seen from its centre of gravity.
+    pub lo: q.Vec3 = q.Vec3 {}
+    pub hi: q.Vec3 = q.Vec3 {}
+    pub radius: f32 = 1.0
+    pub volume: f32 = 0.0
+    /// How easily it turns around its own axes, for a mass of 1.
+    pub light: q.Vec3 = q.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub feet: Vec<q.Vec3> = []
+    pub wounds: Vec<Wound> = []
+    /// Pictures of sections that it shows.
+    pub fleshes: Vec<u32> = []
+    pub born: f64 = 0.0
+    pub calm: f32 = 0.0
+    /// Seconds since it was set in motion.
+    pub awake: f32 = 0.0
+    pub asleep: bool = false
+    pub pooled: bool = false
+    pub fresh: bool = true
+    /// How long a saw has been in it, and when it was last.
+    pub sawn: f32 = 0.0
+    pub bit: f64 = -1.0
+    pub thud: f64 = 0.0
+    /// The door or lift that it lies on, and where that was.
+    pub on: u64 = 0
+    /// Which way it falls over: nothing holds it up any more. And how long that has been tried.
+    pub tip: q.Vec3 = q.Vec3 {}
+    pub tipped: f32 = 0.0
+    /// The part that stood on the floor: that never stays upright.
+    pub legs: bool = false
+    /// So long it stands first, in seconds.
+    pub stands: f32 = 0.12
+    pub on_org: q.Vec3 = q.Vec3 {}
+}
+
+/// A door or lift of this map.
+@derive(Copy)
+pub struct Mover { pub ent: u64, pub sub: u64, pub org: q.Vec3, pub lo: q.Vec3, pub hi: q.Vec3 }
+
+@derive(Copy)
+struct LimbTouch { pub at: q.Vec3, pub normal: q.Vec3, pub ent: u64 }
+
+/// What a step tells the rest of the client.
+@derive(Copy)
+struct LimbNews {
+    /// The hardest blow: how fast, where, and which way the wall faces.
+    pub blow: f32 = 0.0
+    pub at: q.Vec3 = q.Vec3 {}
+    pub normal: q.Vec3 = q.Vec3 {}
+    /// Its bloody side slides over something with this speed.
+    pub slide: q.Vec3 = q.Vec3 {}
+    pub slide_at: q.Vec3 = q.Vec3 {}
+    pub slide_normal: q.Vec3 = q.Vec3 {}
+    pub slides: bool = false
+}
+
+pub fn Limb.out_of(l: Limb, p: q.Vec3) -> q.Vec3 { l.turn[0].scale(p.x).ma(p.y, l.turn[1]).ma(p.z, l.turn[2]) }
+pub fn Limb.place(l: Limb, p: q.Vec3) -> q.Vec3 { l.pos.add(l.out_of(p)) }
+/// A direction of the world in the space of the piece.
+pub fn Limb.into(l: Limb, v: q.Vec3) -> q.Vec3 { q.v3(v.dot(l.turn[0]), v.dot(l.turn[1]), v.dot(l.turn[2])) }
+
+/// Size, weight and feet from the mesh, whose origin is the centre of gravity.
+fn Limb.shape(mut l: Limb, m: model.CutMesh) {
+    let (lo, hi): (q.Vec3, q.Vec3) = m.bounds()
+    l.lo = lo
+    l.hi = hi
+    l.radius = std.f32.max(lo.length(), hi.length())
+    let s: q.Vec3 = hi.sub(lo).scale(0.5).max(q.v3(1.5, 1.5, 1.5))
+    l.light = q.v3(3.0 / (s.y * s.y + s.z * s.z), 3.0 / (s.x * s.x + s.z * s.z), 3.0 / (s.x * s.x + s.y * s.y))
+    l.feet.clear()
+    for x in -1i32..2 {
+        for y in -1i32..2 {
+            for z in -1i32..2 {
+                if x == 0 && y == 0 && z == 0 { continue }
+                let way: q.Vec3 = q.v3(x.to_f32(), y.to_f32(), z.to_f32()).unit()
+                let best: q.Vec3 = q.Vec3 {}
+                let far: f32 = -1.0e9
+                for p in m.points {
+                    let d: f32 = p.dot(way)
+                    if d > far {
+                        far = d
+                        best = p
+                    }
+                }
+                let new: bool = true
+                for f in l.feet { if f.sub(best).length() < 1.2 { new = false; break } }
+                if new && l.feet.len() < 18 { l.feet.push(best) }
+            }
+        }
+    }
+}
+
+/// The turn as angles of an entity.
+fn Limb.angles(l: Limb) -> q.Vec3 { angles_of(l.turn) }
+
+fn Limb.wake(mut l: Limb) {
+    l.asleep = false
+    l.calm = 0.0
+    l.awake = 0.0
+    l.on = 0
+}
+
+// --- What is in the way ----------------------------------------------------------------------------------------------------------------
+
+priv fn movers_of(c: Client) -> Vec<Mover> {
+    let out: Vec<Mover> = []
+    let .Some(world) = c.st.worldmodel else { return out }
+    let .Some(b) = c.models.bsp_of(world) else { return out }
+    for i in 1..c.ents.len() {
+        let e: Ent = c.ents[i]
+        if e.msgtime != c.st.mtime[0] || !e.angles.is_zero() { continue }
+        let .Some(m) = e.model else { continue }
+        if m.to_u64() >= c.models.list.len() { continue }
+        let .Brush { bsp, sub } = c.models.list[m.to_u64()].what else { continue }
+        if bsp != b || sub == 0 || sub.to_u64() >= c.models.bsps[b.to_u64()].submodels.len() { continue }
+        let s: model.SubModel = c.models.bsps[b.to_u64()].submodels[sub.to_u64()]
+        out.push(Mover { ent: i, sub: sub.to_u64(), org: e.origin, lo: s.mins.add(e.origin), hi: s.maxs.add(e.origin) })
+    }
+    out
+}
+
+/// The first wall, door or lift between two places.
+priv fn limb_touch(b: model.Bsp, movers: [Mover], from: q.Vec3, to: q.Vec3) -> Option<LimbTouch> {
+    let best: f32 = 2.0
+    let out: LimbTouch = LimbTouch { at: to, normal: q.Vec3 {}, ent: 0 }
+    if b.touch(0, from, to) is .Some(t) {
+        best = t.part
+        out.at = t.at
+        out.normal = t.normal
+    }
+    let lo: q.Vec3 = from.min(to)
+    let hi: q.Vec3 = from.max(to)
+    for m in movers {
+        if lo.x > m.hi.x || lo.y > m.hi.y || lo.z > m.hi.z || hi.x < m.lo.x || hi.y < m.lo.y || hi.z < m.lo.z { continue }
+        if b.touch(m.sub, from.sub(m.org), to.sub(m.org)) is .Some(t) {
+            if t.part < best {
+                best = t.part
+                out = LimbTouch { at: t.at.add(m.org), normal: t.normal, ent: m.ent }
+            }
+        }
+    }
+    if best > 1.0 { return .None }
+    .Some(out)
+}
+
+// --- One step --------------------------------------------------------------------------------------------------------------------------
+
+/// How fast a place of the piece changes its speed when it is pushed there along `n`.
+priv fn Limb.gives(l: Limb, r: q.Vec3, n: q.Vec3) -> f32 {
+    let a: q.Vec3 = l.into(r.cross(n))
+    1.0 + a.x * a.x * l.light.x + a.y * a.y * l.light.y + a.z * a.z * l.light.z
+}
+priv fn Limb.push(mut l: Limb, r: q.Vec3, j: q.Vec3) {
+    l.vel = l.vel.add(j)
+    l.spin = l.spin.add(l.out_of(l.into(r.cross(j)).mul(l.light)))
+}
+
+@derive(Copy)
+priv struct Meets { at: q.Vec3, n: q.Vec3, r: q.Vec3, back: f32, deep: f32, sum: f32 }
+
+/// Legs without a body do not stand. What rests on an end although it could lie is turned over the edge that is nearest. True: it still falls.
+priv fn Limb.topple(mut l: Limb, hits: [Meets], h: f32, gravity: f32) -> bool {
+    let a: f32 = std.f32.min(std.f32.min(l.hi.x, l.hi.y), l.hi.z)
+    let low: f32 = std.f32.min(a, 0.0 - std.f32.max(std.f32.max(l.lo.x, l.lo.y), l.lo.z))
+    let high: f32 = 0.0
+    let floor: bool = false
+    for m in hits {
+        if m.n.z < 0.7 { continue }
+        floor = true
+        high = std.f32.max(high, 0.0 - m.r.z)
+    }
+    let stands: bool = high > low * 1.4 + 1.5 || (l.legs && l.turn[2].z > 0.55)
+    if !floor || !stands || l.tipped > LIMB_TIPS { return false }
+    l.stands -= h
+    if l.stands > 0.0 { return true }
+    // Something may be in the way: after half of the time it is tried the other way.
+    let half: bool = l.tipped < 0.5 * LIMB_TIPS
+    l.tipped += h
+    if half && l.tipped >= 0.5 * LIMB_TIPS { l.tip = l.tip.neg() }
+    let least: f32 = 1.0e9
+    let edge: f32 = 0.0
+    for k in 0i32..12 {
+        let a: f64 = k.to_f64() * 0.5235988
+        let way: q.Vec3 = q.v3(std.f64.cos(a).to_f32(), std.f64.sin(a).to_f32(), 0.0)
+        let far: f32 = 0.0
+        for m in hits { if m.n.z >= 0.7 { far = std.f32.max(far, m.r.dot(way)) } }
+        // Once it falls, it goes on that way.
+        let cost: f32 = far - (if l.tip.is_zero() { 0.0 } else { 80.0 * l.tip.dot(way) })
+        if cost < least {
+            least = cost
+            edge = far
+            l.tip = way
+        }
+    }
+    let axis: q.Vec3 = q.v3(0.0 - l.tip.y, l.tip.x, 0.0)
+    if l.spin.dot(axis) < 2.4 { l.spin = l.spin.add(l.out_of(l.into(axis).mul(l.light)).scale(gravity * (edge * 1.15 + 2.5) * h)) }
+    true
+}
+
+/// One step of `h` seconds. `air` false: it is in water.
+fn Limb.step(mut l: Limb, b: model.Bsp, movers: [Mover], h: f32, gravity: f32, air: bool, mut news: LimbNews) {
+    l.vel.z -= gravity * (if air { 1.0 } else { 0.12 }) * h
+    let slow: f32 = 1.0 - h * (if air { 0.15 } else { 2.2 })
+    l.vel = l.vel.scale(slow)
+    l.spin = l.spin.scale(1.0 - h * (if air { 0.5 } else { 2.5 }))
+    // Nothing turns faster than three times in a second: it would only flicker.
+    let fast: f32 = l.spin.length()
+    if fast > 19.0 { l.spin = l.spin.scale(19.0 / fast) }
+
+    let hits: Vec<Meets> = []
+    let lies: u64 = 0
+    let lies_org: q.Vec3 = q.Vec3 {}
+    for f in l.feet {
+        let r: q.Vec3 = l.out_of(f)
+        let .Some(t) = limb_touch(b, movers, l.pos, l.pos.add(r)) else { continue }
+        let deep: f32 = t.at.sub(l.pos.add(r)).dot(t.normal)
+        let arm: q.Vec3 = t.at.sub(l.pos)
+        let speed: f32 = l.vel.add(l.spin.cross(arm)).dot(t.normal)
+        // Meat hardly jumps.
+        hits.push(Meets { at: t.at, n: t.normal, r: arm, back: if speed < -90.0 { -0.18 * speed } else { 0.0 }, deep, sum: 0.0 })
+        if t.normal.z > 0.6 && t.ent != 0 {
+            lies = t.ent
+            for m in movers { if m.ent == t.ent { lies_org = m.org } }
+        }
+        if 0.0 - speed > news.blow {
+            news.blow = 0.0 - speed
+            news.at = t.at
+            news.normal = t.normal
+        }
+    }
+    let falls: bool = air && l.topple(hits, h, gravity)
+    l.on = lies
+    l.on_org = lies_org
+    for _ in 0u32..6 {
+        for m in mut hits {
+            let v: q.Vec3 = l.vel.add(l.spin.cross(m.r))
+            let out: f32 = v.dot(m.n)
+            let j: f32 = (std.f32.max(m.back, std.f32.min(m.deep * 6.0, 40.0)) - out) / l.gives(m.r, m.n)
+            let was: f32 = m.sum
+            m.sum = std.f32.max(was + j, 0.0)
+            l.push(m.r, m.n.scale(m.sum - was))
+            // Friction, as far as it is pressed; six rounds add up.
+            let along: q.Vec3 = l.vel.add(l.spin.cross(m.r))
+            along = along.ma(0.0 - along.dot(m.n), m.n)
+            let s: f32 = along.length()
+            if s > 0.01 {
+                let way: q.Vec3 = along.scale(1.0 / s)
+                let k: f32 = std.f32.min(s / l.gives(m.r, way), 0.12 * m.sum)
+                l.push(m.r, way.scale(0.0 - k))
+            }
+        }
+    }
+    // The bloody side on the floor.
+    let near: f32 = 7.0
+    for m in hits {
+        for w in l.wounds {
+            let d: f32 = l.place(w.at).sub(m.at).length()
+            let v: q.Vec3 = l.vel.add(l.spin.cross(m.r))
+            v = v.ma(0.0 - v.dot(m.n), m.n)
+            if d < near + std.f32.sqrt(w.area) * 0.5 && v.length() > 22.0 {
+                news.slides = true
+                news.slide = v
+                news.slide_at = m.at
+                news.slide_normal = m.n
+            }
+        }
+    }
+    // Lying, it comes to rest rather than creep for ever.
+    if hits.len() >= 2 && l.vel.length() < 30.0 && !falls {
+        l.vel = l.vel.scale(1.0 - 5.0 * h)
+        l.spin = l.spin.scale(1.0 - 6.0 * h)
+    }
+
+    // The centre of gravity never enters a wall: from there no line would find the way out.
+    let to: q.Vec3 = l.pos.ma(h, l.vel)
+    for m in hits { if m.deep > 0.3 { to = to.ma(std.f32.min(m.deep - 0.3, 1.0) * 0.25, m.n) } }
+    if limb_touch(b, movers, l.pos, to) is .Some(t) {
+        to = t.at.ma(0.4, t.normal)
+        let into: f32 = l.vel.dot(t.normal)
+        if into < 0.0 { l.vel = l.vel.ma(-1.1 * into, t.normal) }
+        if limb_touch(b, movers, l.pos, to).is_some() { to = l.pos }
+    }
+    l.pos = to
+    for i in 0u64..3 { l.turn[i] = l.turn[i].ma(h, l.spin.cross(l.turn[i])) }
+    // Three directions at right angles again.
+    l.turn[0] = l.turn[0].unit()
+    l.turn[1] = l.turn[1].ma(0.0 - l.turn[1].dot(l.turn[0]), l.turn[0]).unit()
+    l.turn[2] = l.turn[0].cross(l.turn[1])
+
+    l.awake += h
+    let late: f32 = std.f32.max(l.awake - LIMB_TIRES, 0.0)
+    if !hits.is_empty() && !falls {
+        l.vel = l.vel.scale(1.0 / (1.0 + 2.0 * late * h))
+        l.spin = l.spin.scale(1.0 / (1.0 + 2.0 * late * h))
+    }
+    // In the air nothing is this slow for so long.
+    if !falls && l.vel.length() < 14.0 + 12.0 * late && l.spin.length() < 0.7 + 0.5 * late { l.calm += h } else { l.calm = std.f32.max(l.calm - 3.0 * h, 0.0) }
+    if l.calm > LIMB_CALM {
+        l.asleep = true
+        l.vel = q.Vec3 {}
+        l.spin = q.Vec3 {}
+    }
+}

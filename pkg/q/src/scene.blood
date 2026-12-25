@@ -50,6 +50,9 @@ pub struct DrawEnt {
     pub side_scale: f32 = 1.0
     /// It jumped here (teleport, first frame): draw no motion blur and no history for it.
     pub jumped: bool = false
+    /// 0, or 1 + the number of a piece in `Models.cuts`: that is drawn, with a skin of `model`. `wet`: how fresh its blood is, 0..1.
+    pub cut: u32 = 0
+    pub wet: f32 = 0.0
 }
 
 /// A light that lives for a moment: muzzle flash, explosion, rocket, quad damage.

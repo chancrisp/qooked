@@ -7,6 +7,8 @@ namespace render
 pub const MARK_BURN: u32 = 48
 pub const MARK_HOLE: u32 = 49
 pub const MARK_BLOOD: u32 = 50
+/// Blood that something has dragged along: `color` from its middle to its end, `a` half its width (bits of a float).
+pub const MARK_SMEAR: u32 = 53
 /// How many fit when they stay, and how many when they fade by themselves.
 pub const MARKS: u64 = 2048
 priv const MARKS_FEW: u64 = 256
@@ -27,6 +29,10 @@ pub struct FxWish { pub at: q.Vec3, pub kind: u32, pub size: f32, pub reach: f32
 @derive(Copy)
 priv struct FxHit { pub at: q.Vec3, pub vel: q.Vec3, pub n: f32, pub blood: bool }
 
+/// The last smear of a piece: its place in the ring, its seed to know it again, and where it ends.
+@derive(Copy)
+pub struct FxSmear { pub id: u32, pub at: u64, pub seed: u32, pub end: q.Vec3, pub time: f64 }
+
 pub struct FxMarks {
     /// r_gore: marks stay until the level ends.
     pub lasting: bool = false
@@ -37,6 +43,8 @@ pub struct FxMarks {
     /// Seeds of the particles of the last frame, to know the new ones.
     pub known: Set<u32> = Set.new()
     pub shown: Vec<FxItem> = []
+    /// Smears that still grow.
+    pub smears: Vec<FxSmear> = []
     /// Pools of this frame: they flood what lies there, so they come last.
     pub pools: Vec<FxItem> = []
     pub buf: u32 = 0
@@ -94,6 +102,7 @@ pub fn Effects.marks_forget(mut e: Effects) {
     e.marks.ring.clear()
     e.marks.wishes.clear()
     e.marks.known.clear()
+    e.marks.smears.clear()
     e.marks.next = 0
 }
 
@@ -128,7 +137,7 @@ fn Effects.find_marks(mut e: Effects, models: model.Models, sc: q.Scene, on: boo
         it.life = life
         it.glow = std.f64.exp((sc.time - m.hot) * (0.0 - 0.9)).to_f32()
         // Blood runs down and dries: its age is what the shader needs.
-        if it.kind == MARK_BLOOD { it.glow = std.f32.min(age / 12.0, 1.0) }
+        if it.kind == MARK_BLOOD || it.kind == MARK_SMEAR { it.glow = std.f32.min(age / 12.0, 1.0) }
         if it.kind == MARK_POOL {
             let (wide, dry): (f32, f32) = pool_age(age)
             it.a = bits(wide)

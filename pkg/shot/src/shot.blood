@@ -63,6 +63,7 @@ A running game, with everything that moves, instead of a map in which time stand
   --demo demo1              plays a demo instead
   --script "god; 60 give all; 90 impulse 1; 100 +attack"   commands, with the frame they are given in
   --pics "100 110 120"      pictures of these frames: out/x_100.png and so on
+  --at "x y z" --angles     take them from there, not from the player's eyes
   --warm N                  frames that are drawn before each picture, so that light and antialiasing settle (12)
 
   --speeds                  milliseconds of each pass

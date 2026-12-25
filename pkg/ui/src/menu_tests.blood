@@ -280,10 +280,10 @@ test "rows that are more than one setting" {
         for _ in 0..14 { press(mut cx, mut u, c, q.K_DOWNARROW) }
         keys(mut cx, mut u, c, [q.K_ENTER])
         assert cx.cv.on(.RClassic) && !cx.cv.on(.RTaa) && !cx.cv.on(.RRt)
-        assert !cx.cv.on(.RGore) && !cx.cv.on(.VShake) && !cx.cv.on(.ClKillfreeze) && !cx.cv.on(.JoyRumble)
+        assert !cx.cv.on(.RGore) && !cx.cv.on(.VShake) && !cx.cv.on(.ClKillfreeze) && !cx.cv.on(.JoyRumble) && !cx.cv.on(.SawCut)
         keys(mut cx, mut u, c, [q.K_ENTER])
         assert !cx.cv.on(.RClassic) && cx.cv.on(.RTaa) && cx.cv.on(.RGi)
-        assert cx.cv.on(.RGore) && cx.cv.on(.VShake) && cx.cv.on(.ClKillfreeze) && cx.cv.on(.JoyRumble)
+        assert cx.cv.on(.RGore) && cx.cv.on(.VShake) && cx.cv.on(.ClKillfreeze) && cx.cv.on(.JoyRumble) && cx.cv.on(.SawCut)
         // What was set before comes back.
         cx.cv.set(.VShake, "0")
         cx.cv.set(.JoyRumble, "0.3")

@@ -1,0 +1,109 @@
+// Cutting: a box, whose halves are known, and the soldier in many poses and directions.
+namespace model
+
+/// Any 162 directions will do here.
+fn cut_normals() -> Vec<[f32; 3]> {
+    let out: Vec<[f32; 3]> = []
+    for _ in 0u32..162 { out.push([0.0, 0.0, 1.0]) }
+    out
+}
+/// A closed box from 0 to `size`.
+fn cut_box(size: q.Vec3) -> CutMesh {
+    let m: CutMesh = CutMesh {}
+    for i in 0u32..8 {
+        m.points.push(q.v3(if i & 1 != 0 { size.x } else { 0.0 }, if i & 2 != 0 { size.y } else { 0.0 }, if i & 4 != 0 { size.z } else { 0.0 }))
+        m.near.push(1.0e6)
+        m.corners.push(CutCorner { point: i, s: 0.5, t: 0.5, normal: q.v3(0.0, 0.0, 1.0) })
+    }
+    for f in [[0u32, 2, 3, 1], [4u32, 5, 7, 6], [0u32, 1, 5, 4], [2u32, 6, 7, 3], [0u32, 4, 6, 2], [1u32, 3, 7, 5]] {
+        m.tris.push([f[0], f[1], f[2]])
+        m.tris.push([f[0], f[2], f[3]])
+    }
+    m
+}
+/// Every edge of a closed mesh belongs to two triangles, or four where bodies touch. Returns how many do not. (Which way they run says
+/// nothing: helmets are hollow, and a section covers the hollow too.)
+fn open_edges(m: CutMesh) -> u64 {
+    let count: Map<u64, i32> = Map.new()
+    for t in m.tris {
+        for k in 0u64..3 {
+            let a: u64 = m.corners[t[k].to_u64()].point.to_u64()
+            let b: u64 = m.corners[t[(k + 1) % 3].to_u64()].point.to_u64()
+            let key: u64 = std.num.min(a, b) << 32 | std.num.max(a, b)
+            count.insert(key, (count.lookup(key) ?? 0) + 1)
+        }
+    }
+    let open: u64 = 0
+    count.for_each { _, n => if n % 2 != 0 { open += 1 } }
+    open
+}
+
+test "a box is cut into two closed boxes" {
+    let m: CutMesh = cut_box(q.v3(4.0, 6.0, 10.0))
+    assert open_edges(m) == 0 && std.f32.abs(m.weigh().0 - 240.0) < 0.01
+    let c: CutSplit = m.split(q.v3(0.0, 0.0, 1.0), 2.5, 1)
+    let (up, top): (f32, q.Vec3) = c.above.weigh()
+    let (down, low): (f32, q.Vec3) = c.below.weigh()
+    assert std.f32.abs(up - 180.0) < 0.05 && std.f32.abs(down - 60.0) < 0.05
+    assert std.f32.abs(top.z - 6.25) < 0.01 && std.f32.abs(low.z - 1.25) < 0.01
+    assert open_edges(c.above) == 0 && open_edges(c.below) == 0
+    assert std.f32.abs(c.area - 24.0) < 0.01 && c.outlines.len() == 1 && std.f32.abs(c.mid.z - 2.5) < 0.01
+    // What lies in the section is flesh and faces away from its half; the picture covers it.
+    for n in c.above.corners { if n.flesh != 0 { assert n.flesh == 1 && n.normal.z < -0.99 && n.s > 0.0 && n.s < 1.0 && n.t > 0.0 && n.t < 1.0 } }
+    for n in c.below.corners { if n.flesh != 0 { assert n.normal.z > 0.99 } }
+    // The upper half once more, at a slant, through the first section.
+    let again: CutSplit = c.above.split(q.v3(1.0, 0.0, 1.0).unit(), 5.0, 2)
+    assert open_edges(again.above) == 0 && open_edges(again.below) == 0
+    assert std.f32.abs(again.above.weigh().0 + again.below.weigh().0 - 180.0) < 0.1
+    let seen: [bool; 3] = [false; 3]
+    for n in again.below.corners { seen[n.flesh.to_u64()] = true }
+    assert seen[0] && seen[1] && seen[2]
+    // Beside it there is nothing to cut.
+    let miss: CutSplit = m.split(q.v3(0.0, 0.0, 1.0), 20.0, 1)
+    assert miss.above.tris.is_empty() && miss.below.tris.len() == 12 && miss.area == 0.0
+}
+
+test "corners with hollows are filled without overlap" {
+    // An L, both ways around.
+    let l: Vec<[f32; 2]> = [[0.0, 0.0], [3.0, 0.0], [3.0, 1.0], [1.0, 1.0], [1.0, 3.0], [0.0, 3.0]]
+    let back: Vec<[f32; 2]> = []
+    for i in 0..l.len() { back.push(l[l.len() - 1 - i]) }
+    for line in [l, back] {
+        let sum: f32 = 0.0
+        for t in ears(line) {
+            let one: f32 = area_of([line[t[0].to_u64()], line[t[1].to_u64()], line[t[2].to_u64()]])
+            assert one > 0.0
+            sum += one
+        }
+        assert std.f32.abs(sum - 5.0) < 0.001
+    }
+}
+
+test "a soldier cut anywhere gives two halves that weigh what he did" {
+    provide { std.sys.Host } {
+        let f: q.Files = q.Files.new()
+        f.add_file("progs/soldier.mdl", std.sys.Fs.read("data/progs/soldier.mdl")?)
+        let m: Models = Models {}
+        let cx: q.Ctx = q.Ctx.new()
+        cx.files = move f
+        let at: u32 = m.load(mut cx, "progs/soldier.mdl")
+        let .Alias { at: a } = m.list[at.to_u64()].what else { assert false; return }
+        let normals: Vec<[f32; 3]> = cut_normals()
+        for i in 0u32..60 {
+            let pose: u32 = i * 7 % m.alias[a].numposes
+            let .Some(body) = CutMesh.of(m.alias[a], pose, (pose + 1) % m.alias[a].numposes, 0.3, normals) else { assert false; return }
+            let (lo, hi): (q.Vec3, q.Vec3) = body.bounds()
+            let turn: f64 = i.to_f64() * 0.7
+            let n: q.Vec3 = q.v3(std.f64.sin(turn).to_f32(), std.f64.cos(turn).to_f32() * 0.6, std.f64.sin(turn * 1.7).to_f32()).unit()
+            let c: CutSplit = body.split(n, lo.add(hi).scale(0.5).dot(n), 1)
+            assert open_edges(c.above) == 0 && open_edges(c.below) == 0
+            assert c.above.corners.len() < CUT_CORNERS && c.below.corners.len() < CUT_CORNERS
+            let (whole, up, down): (f32, f32, f32) = (body.weigh().0, c.above.weigh().0, c.below.weigh().0)
+            assert std.f32.abs(up + down - whole) < 0.02 * whole
+            let pic: Vec<u8> = paint_flesh(c, q.v3(-1.0, 0.0, 0.0), i)
+            assert pic.len() == FLESH_SIZE * FLESH_SIZE
+            // Colours from 224 on glow in the dark.
+            for p in pic { assert p < 224 }
+        }
+    }
+}

@@ -1,0 +1,394 @@
+// Bodies cut in two: a model in one pose as plain triangles, sliced by a plane, the section closed with flesh. A piece can be cut again.
+// Only geometry. Who is cut, and what the pieces do then, is in pkg/cl/src/cut.blood and limbs.blood; flesh.blood paints the section.
+namespace model
+
+/// So many pieces and sections there are at most.
+pub const CUTS: u64 = 48
+pub const FLESHES: u64 = 64
+/// Models with more triangles, and pieces that would get more corners, are not cut.
+pub const CUT_TRIS: u64 = 2400
+pub const CUT_CORNERS: u64 = 4096
+const NOT_YET: u32 = 0xffff_ffff
+
+/// A corner of a triangle. `flesh` 0: it shows the skin of the model at s, t; else a section, number `flesh - 1` in `Models.flesh`.
+@derive(Copy)
+pub struct CutCorner { pub point: u32, pub s: f32, pub t: f32, pub normal: q.Vec3, pub flesh: u32 = 0 }
+
+/// Triangles run counter-clockwise, seen from outside.
+@derive(std.Default)
+pub struct CutMesh {
+    pub points: Vec<q.Vec3> = []
+    /// How far each point is from the nearest cut.
+    pub near: Vec<f32> = []
+    pub corners: Vec<CutCorner> = []
+    pub tris: Vec<[u32; 3]> = []
+}
+
+/// What a cut gives: the part on the side that the plane faces, the other one, and the section between them.
+pub struct CutSplit {
+    pub above: CutMesh = CutMesh {}
+    pub below: CutMesh = CutMesh {}
+    /// Closed lines around the flesh, in the plane.
+    pub outlines: Vec<Vec<[f32; 2]>> = []
+    /// Two directions in the plane; the square that the picture of the section covers.
+    pub across: q.Vec3 = q.Vec3 {}
+    pub along: q.Vec3 = q.Vec3 {}
+    pub low: [f32; 2] = [0.0; 2]
+    pub side: f32 = 1.0
+    pub area: f32 = 0.0
+    pub mid: q.Vec3 = q.Vec3 {}
+}
+
+/// A piece in the table that the renderer reads. `serial` 0: nothing; it changes with the mesh.
+pub struct CutBody { pub mesh: CutMesh = CutMesh {}, pub alias: u32 = 0, pub serial: u32 = 0 }
+/// The picture of a section: FLESH_SIZE squared, palette colours.
+pub struct Flesh { pub pixels: Vec<u8> = [], pub serial: u32 = 0 }
+
+/// The model between two of its poses. `normals`: the table of 162. Nothing if it has too many triangles.
+pub fn CutMesh.of(a: Alias, pose_a: u32, pose_b: u32, lerp: f32, normals: [[f32; 3]]) -> Option<CutMesh> {
+    let nv: u64 = a.numverts.to_u64()
+    if a.tris.len() > CUT_TRIS || a.tris.is_empty() || a.poses.len() < nv * a.numposes.to_u64() || nv == 0 || a.numposes == 0 { return .None }
+    let from: u64 = (if pose_a < a.numposes { pose_a } else { 0 }).to_u64() * nv
+    let to: u64 = (if pose_b < a.numposes { pose_b } else { 0 }).to_u64() * nv
+    let m: CutMesh = CutMesh {}
+    // Tools for making models split a corner where the skin has a seam. For a closed section both have to be one point again.
+    let known: Map<u64, u32> = Map.new()
+    let point: Vec<u32> = Vec.with_capacity(nv)
+    let turned: Vec<q.Vec3> = Vec.with_capacity(nv)
+    for v in 0..nv {
+        let p: TriVert = a.poses[from + v]
+        let r: TriVert = a.poses[to + v]
+        let key: u64 = p.x.to_u64() | p.y.to_u64() << 8 | p.z.to_u64() << 16 | r.x.to_u64() << 24 | r.y.to_u64() << 32 | r.z.to_u64() << 40
+        let at: u32 = known.lookup(key) ?? NOT_YET
+        if at == NOT_YET {
+            at = m.points.len().to_u32()
+            known.insert(key, at)
+            m.points.push(unpacked(a, p).lerp(unpacked(a, r), lerp))
+            m.near.push(1.0e6)
+        }
+        point.push(at)
+        turned.push(of_table(normals, p.normal).lerp(of_table(normals, r.normal), lerp).unit())
+    }
+    let corner: Vec<u32> = Vec.with_capacity(nv * 2)
+    for _ in 0..nv * 2 { corner.push(NOT_YET) }
+    let w: f32 = std.num.max(a.skin_w, 1).to_f32()
+    let h: f32 = std.num.max(a.skin_h, 1).to_f32()
+    for i in 0..a.tris.len() {
+        let t: [u32; 3] = [NOT_YET; 3]
+        let n: u64 = 0
+        // Those of the file run clockwise.
+        for k in [0u64, 2, 1] {
+            let v: u64 = a.tris[i][k].to_u64()
+            if v >= nv { return .None }
+            let back: bool = !a.tri_front[i] && a.onseam[v]
+            let key: u64 = v * 2 + (if back { 1 } else { 0 })
+            if corner[key] == NOT_YET {
+                corner[key] = m.corners.len().to_u32()
+                let s: f32 = a.st[v][0].to_f32() + (if back { (a.skin_w / 2).to_f32() } else { 0.0 })
+                m.corners.push(CutCorner { point: point[v], s: (s + 0.5) / w, t: (a.st[v][1].to_f32() + 0.5) / h, normal: turned[v] })
+            }
+            t[n] = corner[key]
+            n += 1
+        }
+        let (x, y, z): (u32, u32, u32) = (m.corners[t[0].to_u64()].point, m.corners[t[1].to_u64()].point, m.corners[t[2].to_u64()].point)
+        if x != y && y != z && z != x { m.tris.push(t) }
+    }
+    .Some(m)
+}
+priv fn unpacked(a: Alias, p: TriVert) -> q.Vec3 { q.v3(p.x.to_f32(), p.y.to_f32(), p.z.to_f32()).mul(a.scale).add(a.scale_origin) }
+priv fn of_table(normals: [[f32; 3]], n: u8) -> q.Vec3 {
+    let v: [f32; 3] = normals[std.num.min(n.to_u64(), normals.len() - 1)]
+    q.v3(v[0], v[1], v[2])
+}
+
+/// Volume and centre of gravity. Models are not quite closed, so a nonsense result gives the middle of all points.
+pub fn CutMesh.weigh(m: CutMesh) -> (f32, q.Vec3) {
+    if m.points.is_empty() { return (0.0, q.Vec3 {}) }
+    let (lo, hi): (q.Vec3, q.Vec3) = m.bounds()
+    let mid: q.Vec3 = lo.add(hi).scale(0.5)
+    let sum: f32 = 0.0
+    let at: q.Vec3 = q.Vec3 {}
+    for t in m.tris {
+        let a: q.Vec3 = m.point_of(t[0]).sub(mid)
+        let b: q.Vec3 = m.point_of(t[1]).sub(mid)
+        let c: q.Vec3 = m.point_of(t[2]).sub(mid)
+        let v: f32 = a.dot(b.cross(c)) / 6.0
+        sum += v
+        at = at.ma(v * 0.25, a.add(b).add(c))
+    }
+    let box: f32 = std.f32.max((hi.x - lo.x) * (hi.y - lo.y) * (hi.z - lo.z), 0.001)
+    let inside: q.Vec3 = at.scale(1.0 / (if std.f32.abs(sum) > 1.0e-6 { sum } else { 1.0e-6 })).add(mid)
+    if sum < 0.003 * box || inside.x < lo.x || inside.y < lo.y || inside.z < lo.z || inside.x > hi.x || inside.y > hi.y || inside.z > hi.z {
+        let all: q.Vec3 = q.Vec3 {}
+        for p in m.points { all = all.add(p) }
+        return (std.f32.max(sum, 0.003 * box), all.scale(1.0 / m.points.len().to_f32()))
+    }
+    (sum, inside)
+}
+fn CutMesh.point_of(m: CutMesh, corner: u32) -> q.Vec3 { m.points[m.corners[corner.to_u64()].point.to_u64()] }
+
+pub fn CutMesh.bounds(m: CutMesh) -> (q.Vec3, q.Vec3) {
+    if m.points.is_empty() { return (q.Vec3 {}, q.Vec3 {}) }
+    let lo: q.Vec3 = m.points[0]
+    let hi: q.Vec3 = lo
+    for p in m.points {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+
+pub fn CutMesh.move_by(mut m: CutMesh, by: q.Vec3) { for p in mut m.points { p = p.add(by) } }
+
+// --- The cut ---------------------------------------------------------------------------------------------------------------------------
+
+/// One half while it is put together: which of its points and corners it has already.
+priv struct Half { mesh: CutMesh, points: Vec<u32>, corners: Vec<u32> }
+priv fn half(points: u64) -> Half {
+    let h: Half = Half { mesh: CutMesh {}, points: Vec.with_capacity(points), corners: [] }
+    for _ in 0..points { h.points.push(NOT_YET) }
+    h
+}
+priv fn Half.add(mut h: Half, all: CutMesh, t: [u32; 3]) {
+    let out: [u32; 3] = [0; 3]
+    while h.corners.len() < all.corners.len() { h.corners.push(NOT_YET) }
+    while h.points.len() < all.points.len() { h.points.push(NOT_YET) }
+    for k in 0u64..3 {
+        let c: u64 = t[k].to_u64()
+        if h.corners[c] == NOT_YET {
+            let p: u64 = all.corners[c].point.to_u64()
+            if h.points[p] == NOT_YET {
+                h.points[p] = h.mesh.points.len().to_u32()
+                h.mesh.points.push(all.points[p])
+                h.mesh.near.push(all.near[p])
+            }
+            h.corners[c] = h.mesh.corners.len().to_u32()
+            let made: CutCorner = all.corners[c]
+            made.point = h.points[p]
+            h.mesh.corners.push(made)
+        }
+        out[k] = h.corners[c]
+    }
+    h.mesh.tris.push(out)
+}
+
+/// Cuts along the plane of all points p with p * normal = dist. The new corners show section number `flesh - 1`.
+pub fn CutMesh.split(m: CutMesh, normal: q.Vec3, dist: f32, flesh: u32) -> CutSplit {
+    let all: CutMesh = CutMesh { points: m.points.clone(), near: m.near.clone(), corners: m.corners.clone() }
+    let far: Vec<f32> = Vec.with_capacity(m.points.len())
+    for i in 0..m.points.len() {
+        let d: f32 = m.points[i].dot(normal) - dist
+        // A point never lies in the plane itself: then every triangle is on one side or cut at two edges.
+        if std.f32.abs(d) < 0.002 { d = if d < 0.0 { -0.002 } else { 0.002 } }
+        far.push(d)
+        all.near[i] = std.f32.min(all.near[i], std.f32.abs(d))
+    }
+    let above: Half = half(m.points.len())
+    let below: Half = half(m.points.len())
+    let edges: Map<u64, u32> = Map.new()
+    let seams: Map<u64, u32> = Map.new()
+    let lines: Vec<[u32; 2]> = []
+    for t in m.tris {
+        let up: [bool; 3] = [false; 3]
+        let n: u32 = 0
+        for k in 0u64..3 {
+            up[k] = far[m.corners[t[k].to_u64()].point.to_u64()] > 0.0
+            if up[k] { n += 1 }
+        }
+        if n == 3 { above.add(all, t); continue }
+        if n == 0 { below.add(all, t); continue }
+        // The corner that is alone on its side comes first.
+        let one: u64 = 0
+        for k in 0u64..3 { if up[k] == (n == 1) { one = k } }
+        let a: u32 = t[one]
+        let b: u32 = t[(one + 1) % 3]
+        let c: u32 = t[(one + 2) % 3]
+        let ab: u32 = cut_edge(mut all, far, mut edges, mut seams, a, b)
+        let ac: u32 = cut_edge(mut all, far, mut edges, mut seams, a, c)
+        if n == 1 {
+            above.add(all, [a, ab, ac])
+            below.add(all, [ab, b, c])
+            below.add(all, [ab, c, ac])
+        } else {
+            below.add(all, [a, ab, ac])
+            above.add(all, [ab, b, c])
+            above.add(all, [ab, c, ac])
+        }
+        let (p, r): (u32, u32) = (all.corners[ab.to_u64()].point, all.corners[ac.to_u64()].point)
+        if p != r { lines.push([p, r]) }
+    }
+    let out: CutSplit = CutSplit {}
+    out.across = normal.cross(if std.f32.abs(normal.z) < 0.9 { q.v3(0.0, 0.0, 1.0) } else { q.v3(1.0, 0.0, 0.0) }).unit()
+    out.along = normal.cross(out.across)
+    out.close(mut all, mut above, mut below, chains(m.points.len().to_u32(), all, lines), normal, flesh)
+    out.above = std.mem.take(mut above.mesh)
+    out.below = std.mem.take(mut below.mesh)
+    out
+}
+
+/// The corner where the plane cuts the edge between two corners: both triangles beside the edge get the same.
+priv fn cut_edge(mut all: CutMesh, far: [f32], mut edges: Map<u64, u32>, mut seams: Map<u64, u32>, a: u32, b: u32) -> u32 {
+    let (x, y): (u32, u32) = if a < b { (a, b) } else { (b, a) }
+    let key: u64 = x.to_u64() << 32 | y.to_u64()
+    if seams.lookup(key) is .Some(done) { return done }
+    let c: CutCorner = all.corners[x.to_u64()]
+    let d: CutCorner = all.corners[y.to_u64()]
+    let (p, r): (u32, u32) = if c.point < d.point { (c.point, d.point) } else { (d.point, c.point) }
+    let edge: u64 = p.to_u64() << 32 | r.to_u64()
+    let at: u32 = edges.lookup(edge) ?? NOT_YET
+    if at == NOT_YET {
+        let k: f32 = far[p.to_u64()] / (far[p.to_u64()] - far[r.to_u64()])
+        at = all.points.len().to_u32()
+        all.points.push(all.points[p.to_u64()].lerp(all.points[r.to_u64()], k))
+        all.near.push(0.0)
+        edges.insert(edge, at)
+    }
+    let k: f32 = far[c.point.to_u64()] / (far[c.point.to_u64()] - far[d.point.to_u64()])
+    let made: CutCorner = CutCorner { point: at, s: c.s + (d.s - c.s) * k, t: c.t + (d.t - c.t) * k, normal: c.normal.lerp(d.normal, k).unit(), flesh: c.flesh }
+    let corner: u32 = all.corners.len().to_u32()
+    all.corners.push(made)
+    seams.insert(key, corner)
+    corner
+}
+
+/// Joins the lines of the section end to end. Sheets such as capes give lines that do not come back: those are left out, unless only a
+/// small gap is missing.
+priv fn chains(first: u32, all: CutMesh, lines: [[u32; 2]]) -> Vec<Vec<u32>> {
+    let n: u64 = all.points.len() - first.to_u64()
+    let at: Vec<Vec<u32>> = Vec.with_capacity(n)
+    for _ in 0..n { at.push([]) }
+    for i in 0..lines.len() { for k in 0u64..2 { at[(lines[i][k] - first).to_u64()].push(i.to_u32()) } }
+    let used: Vec<bool> = Vec.with_capacity(lines.len())
+    for _ in 0..lines.len() { used.push(false) }
+    let out: Vec<Vec<u32>> = []
+    // Loose ends first, or a line would be begun in its middle.
+    for turn in 0u32..2 {
+        for s in 0..n {
+            if turn == 0 && at[s].len() % 2 == 0 { continue }
+            while true {
+                let next: u32 = free_line(at[s], used)
+                if next == NOT_YET { break }
+                let start: u32 = first + s.to_u32()
+                let chain: Vec<u32> = [start]
+                let here: u32 = start
+                let long: f32 = 0.0
+                while next != NOT_YET {
+                    used[next.to_u64()] = true
+                    let l: [u32; 2] = lines[next.to_u64()]
+                    let to: u32 = if l[0] == here { l[1] } else { l[0] }
+                    long += all.points[here.to_u64()].sub(all.points[to.to_u64()]).length()
+                    here = to
+                    if here == start { break }
+                    chain.push(here)
+                    next = free_line(at[(here - first).to_u64()], used)
+                }
+                let gap: f32 = all.points[here.to_u64()].sub(all.points[start.to_u64()]).length()
+                if chain.len() >= 3 && gap < 0.3 * long { out.push(chain) }
+            }
+        }
+    }
+    out
+}
+priv fn free_line(list: [u32], used: [bool]) -> u32 {
+    for i in list { if !used[i.to_u64()] { return i } }
+    NOT_YET
+}
+
+/// Puts flesh between the outlines, on both halves.
+priv fn CutSplit.close(mut out: CutSplit, mut all: CutMesh, mut above: Half, mut below: Half, loops: Vec<Vec<u32>>, normal: q.Vec3, flesh: u32) {
+    let lo: [f32; 2] = [1.0e9; 2]
+    let hi: [f32; 2] = [-1.0e9; 2]
+    for l in loops {
+        for p in l {
+            let v: [f32; 2] = out.flat(all.points[p.to_u64()])
+            for k in 0u64..2 {
+                lo[k] = std.f32.min(lo[k], v[k])
+                hi[k] = std.f32.max(hi[k], v[k])
+            }
+        }
+    }
+    if hi[0] < lo[0] { return }
+    let wide: f32 = std.f32.max(std.f32.max(hi[0] - lo[0], hi[1] - lo[1]), 0.5)
+    out.side = wide * 1.08
+    out.low = [lo[0] - 0.04 * wide, lo[1] - 0.04 * wide]
+    let weighed: q.Vec3 = q.Vec3 {}
+    for l in loops {
+        let line: Vec<[f32; 2]> = Vec.with_capacity(l.len())
+        for p in l { line.push(out.flat(all.points[p.to_u64()])) }
+        let size: f32 = area_of(line)
+        let first: u32 = all.corners.len().to_u32()
+        let mid: q.Vec3 = q.Vec3 {}
+        for i in 0..l.len() {
+            let p: q.Vec3 = all.points[l[i].to_u64()]
+            mid = mid.add(p)
+            let c: CutCorner = CutCorner { point: l[i], s: (line[i][0] - out.low[0]) / out.side, t: (line[i][1] - out.low[1]) / out.side, normal, flesh }
+            all.corners.push(c)
+            c.normal = normal.neg()
+            all.corners.push(c)
+        }
+        for t in ears(line) {
+            below.add(all, [first + t[0] * 2, first + t[1] * 2, first + t[2] * 2])
+            above.add(all, [first + t[0] * 2 + 1, first + t[2] * 2 + 1, first + t[1] * 2 + 1])
+        }
+        out.area += std.f32.abs(size)
+        weighed = weighed.ma(std.f32.abs(size) / l.len().to_f32(), mid)
+        out.outlines.push(line)
+    }
+    if out.area > 0.0 { out.mid = weighed.scale(1.0 / out.area) }
+}
+priv fn CutSplit.flat(c: CutSplit, p: q.Vec3) -> [f32; 2] { [p.dot(c.across), p.dot(c.along)] }
+
+/// Positive when the line runs counter-clockwise.
+fn area_of(line: [[f32; 2]]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..line.len() {
+        let a: [f32; 2] = line[i]
+        let b: [f32; 2] = line[(i + 1) % line.len()]
+        sum += a[0] * b[1] - b[0] * a[1]
+    }
+    sum * 0.5
+}
+@inline
+priv fn turn_of(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 { (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) }
+
+/// Triangles that fill a closed line, counter-clockwise: ear after ear is cut off.
+fn ears(line: [[f32; 2]]) -> Vec<[u32; 3]> {
+    let left: Vec<u32> = Vec.with_capacity(line.len())
+    let turned: bool = area_of(line) < 0.0
+    for i in 0..line.len() { left.push((if turned { line.len() - 1 - i } else { i }).to_u32()) }
+    let out: Vec<[u32; 3]> = []
+    while left.len() > 3 {
+        let best: u64 = 0
+        // A line that crosses itself may have no ear: then the corner that sticks out most goes.
+        let most: f32 = -1.0e9
+        for i in 0..left.len() {
+            let n: u64 = left.len()
+            let (a, b, c): (u32, u32, u32) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n])
+            let out_by: f32 = turn_of(line[a.to_u64()], line[b.to_u64()], line[c.to_u64()])
+            if out_by > most {
+                most = out_by
+                best = i
+            }
+            if out_by <= 0.0 { continue }
+            let free: bool = true
+            for k in left {
+                if k == a || k == b || k == c { continue }
+                let p: [f32; 2] = line[k.to_u64()]
+                if turn_of(line[a.to_u64()], line[b.to_u64()], p) > 0.0 && turn_of(line[b.to_u64()], line[c.to_u64()], p) > 0.0 && turn_of(line[c.to_u64()], line[a.to_u64()], p) > 0.0 {
+                    free = false
+                    break
+                }
+            }
+            if free {
+                best = i
+                break
+            }
+        }
+        let n: u64 = left.len()
+        // Also one without any width, or the section would stay open beside it.
+        out.push([left[(best + n - 1) % n], left[best], left[(best + 1) % n]])
+        let _ = left.try_remove(best)
+    }
+    if left.len() == 3 { out.push([left[0], left[1], left[2]]) }
+    out
+}

@@ -21,6 +21,8 @@ struct MatLoop { first: u32, steps: Vec<MatStep> }
 @derive(Copy)
 struct MatSkin { skin: u32, pic: u32, team: u32, material: u32 }
 struct MatSkins { list: Vec<MatSkin> }
+@derive(Copy)
+struct MatFlesh { material: u32 = 0, serial: u32 = 0 }
 
 pub struct Materials {
     pub list: Vec<Material> = []
@@ -50,6 +52,8 @@ pub struct Materials {
     models: Map<str, u64> = Map.new()
     looks: Vec<MatSkins> = []
     sprites: Map<str, u32> = Map.new()
+    /// Sections of bodies: which picture of `Models.flesh` each record shows.
+    fleshes: Vec<MatFlesh> = []
     /// What `flush` has to send: records and entries of `now`, from and to.
     dirty: [u32; 2] = [0, 0]
     dirty_now: [u32; 2] = [0, 0]
@@ -247,6 +251,7 @@ pub fn Materials.clear_bsps(mut m: Materials) needs { gpu.Vk } {
         m.models.clear()
         m.looks.clear()
         m.sprites.clear()
+        m.fleshes.clear()
     }
     m.next = 1
     m.used = 0

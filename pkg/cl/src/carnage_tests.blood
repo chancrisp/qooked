@@ -29,7 +29,7 @@ fn wait(mut g: Rig, seconds: f64, org: q.Vec3, there: bool, mut pools: u64, mut 
         g.c.st.time += 0.02
         if there { place(mut g.c, 1, org) } else { g.c.st.mtime[0] = g.c.st.time }
         gore_step(g.cx, mut g.c)
-        for x in g.c.v.gore.out { match x.kind { .Pool => { pools += 1 }, .Splat => { splats += 1 }, .Torn => { torn += 1 } } }
+        for x in g.c.v.gore.out { match x.kind { .Pool => { pools += 1 }, .Splat => { splats += 1 }, .Torn => { torn += 1 }, _ => {} } }
     }
 }
 /// The start of the player: air above a floor.

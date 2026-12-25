@@ -178,6 +178,7 @@ pub fn Geometry.run_poses(mut g: Geometry) needs { gpu.Vk } fails { RenderError 
         ]
         gpu.Vk.dispatch(g.pose_pipe, (m.corners + 63) / 64, 1, 1, nums)
     }
+    g.lay_cuts(to)
     gpu.Vk.barrier()
     if !g.tracing { return }
     let indices: u64 = g.indices.addr()

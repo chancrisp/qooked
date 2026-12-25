@@ -285,4 +285,8 @@ pub struct Models {
     pub world: Option<u32> = .None
     /// external_ents as it was when the world was read.
     pub outside: bool = true
+    /// Pieces of bodies and the pictures of their sections (cut.blood). The client fills them, the renderer looks at the serials.
+    pub cuts: Vec<CutBody> = []
+    pub flesh: Vec<Flesh> = []
+    pub cut_serial: u32 = 0
 }

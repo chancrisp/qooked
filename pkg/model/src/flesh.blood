@@ -1,0 +1,165 @@
+// The picture of a section through a body: skin, fat, muscle in bundles, bones, and in a trunk what is inside of it. Palette colours, so that
+// it fits the skins. Every cut gets a picture of its own.
+namespace model
+
+pub const FLESH_SIZE: u64 = 96
+
+/// A piece of the line around the flesh: from, to, and how long the line is before it.
+@derive(Copy)
+priv struct Rim { pub a: [f32; 2], pub b: [f32; 2], pub before: f32, pub line: u32 }
+
+/// `back`: which way in the plane the creature's back is; there the spine goes.
+pub fn paint_flesh(c: CutSplit, back: q.Vec3, seed: u32) -> Vec<u8> {
+    let rims: Vec<Rim> = []
+    let sizes: Vec<f32> = []
+    let mids: Vec<[f32; 2]> = []
+    for i in 0..c.outlines.len() {
+        let line: [[f32; 2]] = c.outlines[i].view_of()
+        let long: f32 = 0.0
+        let mid: [f32; 2] = [0.0; 2]
+        for k in 0..line.len() {
+            let a: [f32; 2] = line[k]
+            let b: [f32; 2] = line[(k + 1) % line.len()]
+            rims.push(Rim { a, b, before: long, line: i.to_u32() })
+            let step: f32 = std.f32.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]))
+            long += step
+            mid = [mid[0] + (a[0] + b[0]) * 0.5 * step, mid[1] + (a[1] + b[1]) * 0.5 * step]
+        }
+        sizes.push(std.f32.abs(area_of(line)))
+        mids.push([mid[0] / std.f32.max(long, 0.001), mid[1] / std.f32.max(long, 0.001)])
+    }
+    let to_back: [f32; 2] = [back.dot(c.across), back.dot(c.along)]
+    let out: Vec<u8> = Vec.with_capacity(FLESH_SIZE * FLESH_SIZE)
+    let step: f32 = c.side / FLESH_SIZE.to_f32()
+    for y in 0..FLESH_SIZE {
+        for x in 0..FLESH_SIZE {
+            let p: [f32; 2] = [c.low[0] + (x.to_f32() + 0.5) * step, c.low[1] + (y.to_f32() + 0.5) * step]
+            // How deep in the flesh it is, and in which body: an arm may lie in a trunk.
+            let deep: f32 = -1.0
+            let round: f32 = 0.0
+            let body: u64 = 0
+            let k: u64 = 0
+            while k < rims.len() {
+                let line: u32 = rims[k].line
+                let inside: bool = false
+                let near: f32 = 1.0e9
+                let where: f32 = 0.0
+                while k < rims.len() && rims[k].line == line {
+                    let r: Rim = rims[k]
+                    k += 1
+                    if (r.a[1] > p[1]) != (r.b[1] > p[1]) && p[0] < (r.b[0] - r.a[0]) * (p[1] - r.a[1]) / (r.b[1] - r.a[1]) + r.a[0] { inside = !inside }
+                    let w: [f32; 2] = [r.b[0] - r.a[0], r.b[1] - r.a[1]]
+                    let v: [f32; 2] = [p[0] - r.a[0], p[1] - r.a[1]]
+                    let long: f32 = w[0] * w[0] + w[1] * w[1]
+                    let at: f32 = std.f32.clamp((v[0] * w[0] + v[1] * w[1]) / std.f32.max(long, 1.0e-6), 0.0, 1.0)
+                    let d: f32 = (v[0] - at * w[0]) * (v[0] - at * w[0]) + (v[1] - at * w[1]) * (v[1] - at * w[1])
+                    if d < near {
+                        near = d
+                        where = r.before + at * std.f32.sqrt(long)
+                    }
+                }
+                let far: f32 = std.f32.sqrt(near)
+                if !inside { far = 0.0 - far }
+                if far > deep || (deep < 0.0 && far > deep) {
+                    deep = far
+                    round = where
+                    body = line.to_u64()
+                }
+            }
+            if sizes.is_empty() { out.push(72); continue }
+            out.push(tissue(p, deep, round, sizes[body], mids[body], to_back, seed + body.to_u32() * 7).to_u8())
+        }
+    }
+    out
+}
+
+/// What is at a place: `deep` units below the skin, `round` units along it.
+priv fn tissue(p: [f32; 2], deep: f32, round: f32, size: f32, mid: [f32; 2], back: [f32; 2], seed: u32) -> u32 {
+    let rough: f32 = grain(p, 0.9, seed)
+    let fine: f32 = grain(p, 2.7, seed + 1)
+    // Half as wide as a round body of this size.
+    let half: f32 = std.f32.sqrt(size / std.f32.PI)
+    let thin: f32 = std.f32.min(half / 6.0, 1.0)
+    let d: f32 = deep + 0.5 * (rough - 0.5) * thin
+    if d < 0.30 * thin { return 68 + (fine * 3.0).to_u32() }
+    // Fat: a pale uneven band, thicker around a trunk.
+    let fat: f32 = (0.25 + 0.60 * grain([round * 0.5, 0.0], 0.55, seed + 2)) * thin
+    if d < fat + 0.30 * thin && size > 2.0 { return if fine > 0.66 { 125 } else if fine > 0.30 { 123 } else { 149 } }
+    let from: [f32; 2] = [p[0] - mid[0], p[1] - mid[1]]
+    if size > 95.0 {
+        // The spine: a ring of bone around its marrow, near the back.
+        let s: [f32; 2] = [from[0] - back[0] * half * 0.55, from[1] - back[1] * half * 0.55]
+        let r: f32 = std.f32.sqrt(s[0] * s[0] + s[1] * s[1]) + 0.35 * (fine - 0.5)
+        let wide: f32 = std.f32.min(0.24 * half, 2.3)
+        if r < wide { return if r < 0.30 * wide { 70 } else if r < 0.62 * wide { 102 + (fine * 3.0).to_u32() } else { 161 + (rough * 2.0).to_u32() } }
+        if r < wide + 0.35 { return 67 }
+        // Ribs, cut across, one beside the other below the fat.
+        let rib: f32 = round / 5.2 - std.f32.floor(round / 5.2) - 0.5
+        let e: f32 = (rib * 5.2) * (rib * 5.2) / 2.0 + (d - 2.5 * thin) * (d - 2.5 * thin) / 0.42
+        if e < 1.0 && deep > 0.9 { return if e < 0.30 { 103 } else { 161 + (fine * 3.0).to_u32() } }
+        if e < 1.7 && deep > 0.9 { return 67 }
+        // Inside: soft things, each with a wet rim, in the dark.
+        if d > 3.5 * thin {
+            let (near, gap, which): (f32, f32, u32) = cells(p, 0.21, seed + 5)
+            if gap < 0.10 { return 65 + (fine * 2.0).to_u32() }
+            let tone: u32 = [150u32, 72, 148, 74, 151, 70][(which % 6).to_u64()]
+            if gap < 0.17 && near > 0.2 { return if tone >= 144 { tone - 2 } else { tone + 4 } }
+            return if fine < 0.3 { if tone >= 144 { tone + 1 } else { tone - 2 } } else { tone }
+        }
+    } else if size > 3.5 {
+        // One bone in the middle of a limb.
+        let r: f32 = std.f32.sqrt(from[0] * from[0] + from[1] * from[1]) + 0.25 * (fine - 0.5)
+        let wide: f32 = std.f32.clamp(0.33 * half, 0.45, 1.7)
+        if r < wide { return if r < 0.48 * wide { 73 + (fine * 3.0).to_u32() } else { 161 + (rough * 2.0).to_u32() } }
+        if r < wide + 0.22 { return 67 }
+    }
+    // Muscle: bundles with thin pale skins between them, and fibres in each.
+    let (_, gap, which): (f32, f32, u32) = cells(p, 0.42, seed + 9)
+    if gap < 0.055 { return if fine > 0.55 { 151 } else { 68 } }
+    let base: u32 = 72 + which % 3
+    if fine > 0.66 { base + 2 } else if fine < 0.30 { base - 2 } else { base }
+}
+
+@overflow(wrap)
+priv fn dice(x: i32, y: i32, seed: u32) -> u32 {
+    let h: u32 = ((x.to_i64() & 0xffff_ffff).to_u32() * 0x9e37_79b1) ^ ((y.to_i64() & 0xffff_ffff).to_u32() * 0x85eb_ca77) ^ (seed * 0xc2b2_ae3d)
+    h = (h ^ (h >> 15)) * 0x2c1b_3c6d
+    h = (h ^ (h >> 12)) * 0x297a_2d39
+    h ^ (h >> 15)
+}
+priv fn chance(x: i32, y: i32, seed: u32) -> f32 { (dice(x, y, seed) >> 8).to_f32() / 16777216.0 }
+
+/// Smooth noise 0..1, `fine` waves in a unit.
+priv fn grain(p: [f32; 2], fine: f32, seed: u32) -> f32 {
+    let x: f32 = p[0] * fine
+    let y: f32 = p[1] * fine
+    let (fx, fy): (f32, f32) = (std.f32.floor(x), std.f32.floor(y))
+    let (i, j): (i32, i32) = (fx.to_i32(), fy.to_i32())
+    let (u, v): (f32, f32) = ((x - fx) * (x - fx) * (3.0 - 2.0 * (x - fx)), (y - fy) * (y - fy) * (3.0 - 2.0 * (y - fy)))
+    let a: f32 = chance(i, j, seed) + (chance(i + 1, j, seed) - chance(i, j, seed)) * u
+    let b: f32 = chance(i, j + 1, seed) + (chance(i + 1, j + 1, seed) - chance(i, j + 1, seed)) * u
+    a + (b - a) * v
+}
+
+/// Cells around scattered points: how far the nearest is, how much farther the next one, and which it is.
+priv fn cells(p: [f32; 2], fine: f32, seed: u32) -> (f32, f32, u32) {
+    let x: f32 = p[0] * fine
+    let y: f32 = p[1] * fine
+    let (i, j): (i32, i32) = (std.f32.floor(x).to_i32(), std.f32.floor(y).to_i32())
+    let near: f32 = 9.0
+    let next: f32 = 9.0
+    let which: u32 = 0
+    for dy in -1i32..2 {
+        for dx in -1i32..2 {
+            let cx: f32 = (i + dx).to_f32() + chance(i + dx, j + dy, seed)
+            let cy: f32 = (j + dy).to_f32() + chance(i + dx, j + dy, seed + 1)
+            let d: f32 = std.f32.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy))
+            if d < near {
+                next = near
+                near = d
+                which = dice(i + dx, j + dy, seed + 2) >> 4
+            } else if d < next { next = d }
+        }
+    }
+    (near, next - near, which)
+}

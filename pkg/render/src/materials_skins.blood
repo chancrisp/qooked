@@ -40,6 +40,23 @@ pub fn Materials.skin(mut m: Materials, mut cx: q.Ctx, a: model.Alias, skin: u32
     at
 }
 
+/// The picture of a section, number `at` in `Models.flesh`. When that changes its record gets the new one.
+pub fn Materials.flesh(mut m: Materials, mut cx: q.Ctx, f: model.Flesh, at: u64) -> u32 needs { gpu.Vk } {
+    while m.fleshes.len() <= at { m.fleshes.push(MatFlesh {}) }
+    let old: MatFlesh = m.fleshes[at]
+    if old.material != 0 && old.serial == f.serial { return old.material }
+    if f.pixels.len() < model.FLESH_SIZE * model.FLESH_SIZE { return 0 }
+    let to: u32 = if old.material != 0 { old.material } else { m.next_picture(mut cx, "a section") }
+    if to == 0 { return 0 }
+    if old.material != 0 { m.drop_images(to.to_u64()) }
+    let wide: u32 = model.FLESH_SIZE.to_u32()
+    let took: u64 = m.make(to, f.pixels, wide, wide, scale_for_skin(wide, wide, m.largest(cx)), STUFF_FLESH, MAT_SKIN, false)
+    if old.material == 0 { m.used_skins += took }
+    if took == 0 || !m.run() { cx.warn("no memory for a section: ${gpu.error_text()}\n") }
+    m.fleshes[at] = MatFlesh { material: to, serial: f.serial }
+    to
+}
+
 pub fn Materials.sprite(mut m: Materials, mut cx: q.Ctx, name: str, p: model.SpritePic) -> u32 needs { gpu.Vk } {
     if m.sprites.lookup(name) is .Some(at) { return at }
     if p.pixels.len() < p.w.to_u64() * p.h.to_u64() || p.w == 0 || p.h == 0 { return 0 }

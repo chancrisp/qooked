@@ -449,6 +449,16 @@ void() zombie_paine30	=[	$paine30,	zombie_run1		] {};
 void() zombie_die =
 {
 	sound (self, CHAN_VOICE, "zombie/z_gib.wav", 1, ATTN_NORM);
+
+	// QOOKED: cut in two by the saw. The client shows the pieces; this is for engines and players that see none.
+	if (saw_cuts)
+	{
+		self.frame = $paine11;
+		self.think = SUB_Null;
+		self.nextthink = -1;
+		return;
+	}
+
 	ThrowHead ("progs/h_zombie.mdl", self.health);
 	ThrowGib ("progs/gib1.mdl", self.health);
 	ThrowGib ("progs/gib2.mdl", self.health);

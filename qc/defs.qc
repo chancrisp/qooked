@@ -330,6 +330,11 @@ void		end_sys_fields;			// flag for structure dumping
 // QOOKED: colours of particles that tell the client where somebody died and where one was torn apart. Other engines show blood.
 #define GORE_DIED				76
 #define GORE_TORN				77
+// The saw cut somebody in two: his origin and which way the plane of the cut faces, then a place in the plane and which way the saw went.
+#define CUT_BODY				78
+#define CUT_PLACE				79
+float	saw_cuts;			// TRUE while the damage comes from the saw and may cut; see Saw_Cut
+void() Saw_Cut;
 
 #define IT_SHELLS				256
 #define IT_NAILS				512

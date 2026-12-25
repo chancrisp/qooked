@@ -143,6 +143,69 @@ test "a ceiling drips for some seconds, the drops spot the floor, then it is qui
     }
 }
 
+test "a cut paints a line where its plane meets the room, and drops fly in it" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        // Level, a hand above the floor's middle: the line is on walls, and all at one height.
+        sc.gore = [q.Gore { kind: .Slice, org: FIGHT, dir: q.v3(0.0, 0.0, 1.0), along: q.v3(-1.0, 0.0, 0.0), size: 20.0 }]
+        e.add_gore(m, sc)
+        let (walls, lines): (u64, u64) = (0, 0)
+        for k in e.marks.ring {
+            if std.f32.abs(k.item.dir.z) < 0.5 { walls += 1; assert std.f32.abs(k.item.pos.z - FIGHT.z) < 24.0 }
+            if k.item.kind == MARK_SMEAR { lines += 1 }
+        }
+        assert walls >= 8 && lines >= 2 && e.saw.bits.len() > 150
+        // From top to bottom it is on the floor too.
+        e.forget()
+        sc.gore = [q.Gore { kind: .Slice, org: FIGHT, dir: q.v3(0.0, 1.0, 0.0), along: q.v3(0.0, 0.0, -1.0), size: 20.0 }]
+        e.add_gore(m, sc)
+        let floor: u64 = 0
+        for k in e.marks.ring { if k.item.dir.z > 0.7 { floor += 1 } }
+        assert floor >= 5
+    }
+}
+
+test "what slides leaves one smear as long as its way is straight, and no more than a man long" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        let at: q.Vec3 = q.v3(FIGHT.x, FIGHT.y, gore_floor(m, FIGHT))
+        for i in 0u32..20 {
+            sc.time += 0.016
+            sc.gore = [q.Gore { kind: .Smear, org: at.add(q.v3(i.to_f32() * 2.0, 0.0, 0.0)), dir: q.v3(0.0, 0.0, 1.0), along: q.v3(60.0, 0.0, 0.0), size: 3.0, id: 7 }]
+            e.add_gore(m, sc)
+        }
+        assert e.marks.ring.len() == 1 && e.marks.ring[0].item.kind == MARK_SMEAR
+        let half: f32 = e.marks.ring[0].item.color.length()
+        assert half > 16.0 && half < 21.0
+        // Around a corner another one begins, and another piece has its own.
+        for i in 1u32..10 {
+            sc.time += 0.016
+            sc.gore = [q.Gore { kind: .Smear, org: at.add(q.v3(38.0, i.to_f32() * 2.0, 0.0)), dir: q.v3(0.0, 0.0, 1.0), along: q.v3(0.0, 60.0, 0.0), size: 3.0, id: 7 }]
+            e.add_gore(m, sc)
+        }
+        assert e.marks.ring.len() >= 2 && e.marks.ring.len() <= 4
+        let before: u64 = e.marks.ring.len()
+        sc.gore = [q.Gore { kind: .Smear, org: at, dir: q.v3(0.0, 0.0, 1.0), along: q.v3(60.0, 0.0, 0.0), size: 3.0, id: 8 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.len() == before + 1
+    }
+}
+
+test "a stump pumps drops, and with r_gore 0 the cut still sprays but no line stays" {
+    provide { std.sys.Host } {
+        let (e, m, sc) = gore_rig()?
+        sc.dt = 0.1
+        sc.gore = [q.Gore { kind: .Spurt, org: FIGHT, dir: q.v3(0.0, 0.0, 150.0), along: q.v3(0.0, 0.0, 1.0), size: 1.0, id: 7 }]
+        e.add_gore(m, sc)
+        assert e.saw.bits.len() > 10
+        e.forget()
+        e.marks_stay(false)
+        sc.gore = [q.Gore { kind: .Slice, org: FIGHT, dir: q.v3(0.0, 0.0, 1.0), along: q.v3(-1.0, 0.0, 0.0), size: 20.0 }]
+        e.add_gore(m, sc)
+        assert e.marks.ring.is_empty() && e.saw.bits.len() > 100
+    }
+}
+
 test "r_gore 0 makes none of it" {
     provide { std.sys.Host } {
         let (e, m, sc) = gore_rig()?

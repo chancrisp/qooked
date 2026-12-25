@@ -263,6 +263,7 @@ For HDR on Linux you need a Wayland desktop with HDR turned on in its settings, 
 | `v_gunkick` | 2 | how the view jumps when you shoot: 0 off, 1 classic, 2 smooth |
 | `v_shake` | 1 | how much the view shakes near an explosion, 0 to 1. Your aim stays where it is |
 | `cl_killfreeze` | 1 | playing alone: time stands still for a twentieth of a second when a monster is torn apart |
+| `saw_cut` | 1 | the chainsaw cuts in two whom it kills, and what lies there. In a game with others the one who runs it decides for the kills |
 | `v_sawshake` | 1 | how much it shakes while the chainsaw bites: from 0, if it makes you sick, to 1 |
 | `gl_polyblend` | 1 | tints the view for damage, items and water |
 | `chase_active` | 0 | 1 shows you from behind |

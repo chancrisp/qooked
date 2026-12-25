@@ -16,7 +16,7 @@ pub struct Vert {
     pub normal: u32 = 0
     /// 1.0 is one whole texture.
     pub uv: [f32; 2] = [0.0; 2]
-    /// Maps: number in the table of faces. Models: 0.
+    /// Maps: number in the table of faces. Models: 0, but see INST_CUT.
     pub face: u32 = 0
     pub pad: u32 = 0
 }

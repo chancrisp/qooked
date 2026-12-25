@@ -1,0 +1,125 @@
+// Pieces of bodies that were cut in two (model.CutBody): models with one pose and corners of their own, made while the game runs. In every
+// frame their corners go to the posed corners of the monsters (pose.comp), so drawing, motion and rays treat them alike.
+namespace render
+
+/// This model is a piece: Vert.face is the material of a section, or 0 for the skin, and Vert.pad how far the nearest cut is.
+/// Inst.frame says how wet it is. shaders/cut.glsl.
+pub const INST_CUT: u32 = 128
+
+/// Room for one piece in the table of indices.
+priv const CUT_INDICES: u64 = model.CUT_TRIS * 3 * 2
+
+/// What the GPU has of one entry of `Models.cuts`.
+@derive(Copy)
+pub struct CutSlot {
+    pub serial: u32 = 0
+    pub corners: u32 = 0
+    pub indices: u32 = 0
+    pub blas: u32 = 0
+    pub mins: q.Vec3 = q.Vec3 {}
+    pub maxs: q.Vec3 = q.Vec3 {}
+}
+@derive(Copy)
+pub struct CutJob { pub slot: u32, pub first_vert: u32 }
+
+pub struct GeoCuts {
+    /// Corners as the shaders read them, CUT_CORNERS for each piece.
+    pub verts: u32 = 0
+    /// Where the indices of the first piece begin; NONE before there is one.
+    pub first_index: u32 = 0xffff_ffff
+    pub slots: Vec<CutSlot> = []
+    pub jobs: Vec<CutJob> = []
+}
+
+/// A new map: the table of indices begins anew.
+fn GeoCuts.forget(mut c: GeoCuts) needs { gpu.Vk } {
+    for s in c.slots { if s.blas != 0 { gpu.Vk.blas_free(s.blas) } }
+    c.slots.clear()
+    c.jobs.clear()
+    c.first_index = NONE
+}
+
+/// Makes sure that a piece is on the GPU as it is now.
+priv fn Geometry.need_cut(mut g: Geometry, mut cx: q.Ctx, models: model.Models, at: u64, mut mats: Materials) needs { gpu.Vk, Pod } fails { RenderError } {
+    while g.cuts.slots.len() < model.CUTS { g.cuts.slots.push(CutSlot {}) }
+    if g.cuts.slots[at].serial == models.cuts[at].serial { return }
+    if g.cuts.verts == 0 {
+        g.cuts.verts = gpu.Vk.buf_new(model.CUTS * model.CUT_CORNERS * 32, gpu.GPU)
+        if g.cuts.verts == 0 { fail RenderError { why: "no memory for pieces: ${gpu.error_text()}" } }
+    }
+    if g.cuts.first_index == NONE { g.cuts.first_index = g.indices.take(model.CUTS * CUT_INDICES)?.to_u32() }
+    let old: CutSlot = g.cuts.slots[at]
+    if old.blas != 0 { gpu.Vk.blas_free(old.blas) }
+    let s: CutSlot = CutSlot { serial: models.cuts[at].serial }
+    let n: u64 = models.cuts[at].mesh.corners.len()
+    let count: u64 = models.cuts[at].mesh.tris.len() * 3
+    if n > 0 && n <= model.CUT_CORNERS && count > 0 && count <= CUT_INDICES {
+        let words: Vec<u32> = Vec.with_capacity(n * 8)
+        for c in models.cuts[at].mesh.corners {
+            let p: q.Vec3 = models.cuts[at].mesh.points[c.point.to_u64()]
+            let face: u32 = if c.flesh == 0 || c.flesh.to_u64() > models.flesh.len() { 0 } else { mats.flesh(mut cx, models.flesh[(c.flesh - 1).to_u64()], (c.flesh - 1).to_u64()) }
+            for w in [bits(p.x), bits(p.y), bits(p.z), oct_pack(c.normal), bits(c.s), bits(c.t), face, bits(models.cuts[at].mesh.near[c.point.to_u64()])] { words.push(w) }
+        }
+        let index: Vec<u32> = Vec.with_capacity(count)
+        for t in models.cuts[at].mesh.tris { for k in t { index.push(k) } }
+        let first: u64 = g.cuts.first_index.to_u64() + at * CUT_INDICES
+        let _ = gpu.Vk.buf_put_u32(g.cuts.verts, at * model.CUT_CORNERS * 32, words)
+        let _ = gpu.Vk.buf_put_u32(g.indices.buf, first * 4, index)
+        gpu.Vk.barrier()
+        s.corners = n.to_u32()
+        s.indices = count.to_u32()
+        let (lo, hi): (q.Vec3, q.Vec3) = models.cuts[at].mesh.bounds()
+        s.mins = lo
+        s.maxs = hi
+        if g.trace {
+            let geom: gpu.Geom = gpu.Geom {
+                vertex_addr: gpu.Vk.buf_addr(g.cuts.verts) + at * model.CUT_CORNERS * 32, index_addr: g.indices.addr() + first * 4, stride: 32
+                vertices: s.corners, triangles: s.indices / 3, is_opaque: 1
+            }
+            s.blas = gpu.Vk.blas_new([geom], gpu.BLAS_FAST_BUILD)
+            if s.blas == 0 { fail RenderError { why: "no ray structure for a piece: ${gpu.error_text()}" } }
+            if gpu.Vk.blas_build(s.blas, [geom], 0) != 0 { fail RenderError { why: gpu.error_text() } }
+            gpu.Vk.barrier()
+        }
+    }
+    g.cuts.slots[at] = s
+}
+
+/// `e.cut - 1` is the number of the piece, `e.model` the model whose skin it wears.
+fn Geometry.add_cut(mut g: Geometry, mut cx: q.Ctx, models: model.Models, e: q.DrawEnt, alias: u32, sc: q.Scene, mut mats: Materials) needs { gpu.Vk, Pod } fails { RenderError } {
+    let at: u64 = (e.cut - 1).to_u64()
+    if at >= models.cuts.len() || at >= model.CUTS || models.cuts[at].serial == 0 { return }
+    g.need_cut(mut cx, models, at, mut mats)?
+    let s: CutSlot = g.cuts.slots[at]
+    if s.indices == 0 { return }
+    let first: u32 = g.cuts.first_index + (at * CUT_INDICES).to_u32()
+    let team: Option<[u32; 2]> = if e.team { .Some([e.top, e.bottom]) } else { .None }
+    let i: Inst = Inst { xform: place(e.org, e.angles, e.scale, false), flags: INST_MODEL | INST_CUT, first_vert: g.dyn_used, part: [first; 4], alpha: e.alpha, glow: e.glow, id: e.id }
+    i.material = mats.skin(mut cx, models.alias[alias], e.skin, sc.time, team)
+    i.frame = bits(std.f32.clamp(e.wet, 0.0, 1.0))
+    if models.world is .Some(w) {
+        if models.bsp_of(w) is .Some(b) { i.light = light_of_place(models.bsps[b], e.org, sc.styles) }
+    }
+    let me: u32 = g.insts.len().to_u32()
+    g.remember(mut i, e, NONE)
+    g.insts.push(i)
+    let (mins, maxs) = moved_box(i.xform, s.mins, s.maxs)
+    if g.cam.sees(mins, maxs) { g.solid.push(DrawCall { inst: me, first, count: s.indices, holes: e.alpha < 0.999 }) }
+    g.cuts.jobs.push(CutJob { slot: at.to_u32(), first_vert: g.dyn_used })
+    g.dyn_used += s.corners
+    if g.tracing && s.blas != 0 { g.add_top(i, me, s.blas, 0, if e.alpha < 0.5 { MASK_LAMPS } else { MASK_MODELS }) }
+}
+
+/// Copies the corners of all pieces to those of this frame. `to`: where they begin.
+fn Geometry.lay_cuts(mut g: Geometry, to: u64) needs { gpu.Vk } {
+    if g.cuts.jobs.is_empty() { return }
+    let from: u64 = gpu.Vk.buf_addr(g.cuts.verts)
+    for j in g.cuts.jobs {
+        let c: u64 = from + j.slot.to_u64() * model.CUT_CORNERS * 32
+        let v: u64 = to + j.first_vert.to_u64() * 32
+        let n: u32 = g.cuts.slots[j.slot.to_u64()].corners
+        // A scale of 0 tells the shader that these are corners already.
+        let nums: [u32; 18] = [gpu.lo(c), gpu.hi(c), 0, 0, 0, 0, gpu.lo(v), gpu.hi(v), 0, 0, n, 0, 0, 0, 0, 0, 0, 0]
+        gpu.Vk.dispatch(g.pose_pipe, (n + 63) / 64, 1, 1, nums)
+    }
+}

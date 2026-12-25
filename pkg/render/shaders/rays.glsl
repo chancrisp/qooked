@@ -32,7 +32,8 @@ struct HitInfo {
 
 uint hit_material(Inst i, uint face) {
   if ((i.flags & INST_MODEL) == 0 && uint64_t(F.tex_now) == 0) return 0;
-  return (i.flags & INST_MODEL) != 0 ? i.material : F.tex_now.at[2 * F.faces.at[face].tex + i.frame];
+  if ((i.flags & INST_MODEL) != 0) return (i.flags & INST_CUT) != 0 && face != 0u ? face : i.material;
+  return F.tex_now.at[2 * F.faces.at[face].tex + i.frame];
 }
 
 uvec3 hit_corners(Inst i, uint part, uint prim) {

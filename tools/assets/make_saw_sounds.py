@@ -270,6 +270,40 @@ def grind(modes, noise_band, grain, metal, db):
     return level(x * env, db)
 
 
+def split():
+    """The blade comes through: bone cracks, flesh tears, and what was inside falls out."""
+    n = int(0.95 * SR)
+    t = np.arange(n) / SR
+    teeth = 0.5 + 0.5 * np.sin(2 * np.pi * np.cumsum(curve((0, 70), (0.22, 150), (0.4, 40), (0.95, 20))(t)) / SR)
+    tear = band(noise(n), 420, 3600) * (0.3 + teeth ** 2) * curve((0, 0.5), (0.05, 1.2), (0.24, 1.0), (0.36, 0.22), (0.95, 0))(t)
+    wet = band(noise(n), 150, 900) * (0.4 + 0.6 * band(noise(n), 6, 34)) * curve((0, 0.2), (0.12, 0.9), (0.4, 0.8), (0.7, 0.35), (0.95, 0))(t)
+    crack = np.zeros(n)
+    for at, a in ((0.012, 0.7), (0.055, 1.0), (0.071, 0.6), (0.128, 0.9), (0.165, 0.45), (0.215, 0.6)):
+        add(crack, at * SR, noise(420) * np.exp(-np.arange(420) / 34) * a, False)
+    crack = ring(crack, resonances(n, [(540, 90, 1), (1210, 170, 1), (2380, 260, 0.8), (4300, 500, 0.4)], low=250))
+    gut = np.zeros(n)
+    for _ in range(46):
+        d = rng.uniform(0.012, 0.05); q = np.arange(int(d * SR)) / SR; f0 = rng.uniform(150, 620)
+        add(gut, (0.16 + 0.72 * rng.beta(1.3, 2.4)) * SR, np.sin(2 * np.pi * (f0 * q - f0 * 5 * q * q)) * np.exp(-q / d * 3) * rng.uniform(0.3, 1), False)
+    thump = np.sin(2 * np.pi * np.cumsum(curve((0, 95), (0.12, 52), (0.95, 40))(t)) / SR) * np.exp(-t / 0.13)
+    x = 1.1 * tear / tear.std() + 0.9 * wet / wet.std() + 1.0 * crack / crack.std() + 0.8 * gut / gut.std() + 3.4 * thump
+    return level(x * np.minimum(t / 0.003, 1) * np.clip((0.95 - t) / 0.2, 0, 1), -11.5)
+
+
+def thud():
+    """A piece of a body lands."""
+    n = int(0.42 * SR)
+    t = np.arange(n) / SR
+    body = np.sin(2 * np.pi * np.cumsum(curve((0, 135), (0.05, 70), (0.42, 48))(t)) / SR) * np.exp(-t / 0.055)
+    slap = band(noise(n), 260, 2300) * np.exp(-t / 0.028) + 0.35 * band(noise(n), 700, 4200) * np.exp(-np.abs(t - 0.045) / 0.02)
+    drops = np.zeros(n)
+    for _ in range(12):
+        d = rng.uniform(0.01, 0.03); q = np.arange(int(d * SR)) / SR; f0 = rng.uniform(260, 800)
+        add(drops, rng.uniform(0.03, 0.34) * SR, np.sin(2 * np.pi * (f0 * q - f0 * 6 * q * q)) * np.exp(-q / d * 3) * rng.uniform(0.2, 0.8), False)
+    x = 1.5 * body / np.abs(body).max() + 0.9 * slap / np.abs(slap).max() + 0.28 * drops / np.abs(drops).max()
+    return level(x * np.minimum(t / 0.002, 1) * np.clip((0.42 - t) / 0.1, 0, 1), -15.0)
+
+
 def pickup():
     n = int(0.95 * SR)
     t = np.arange(n) / SR
@@ -311,6 +345,8 @@ def main():
     x = made["saw_wood.wav"][0]                                           # wood swallows the high tones
     made["saw_wood.wav"] = (level(np.fft.irfft(np.fft.rfft(x) / (1 + (np.fft.rfftfreq(len(x), 1 / SR) / 1900) ** 2), len(x)), -12.5), None)
     made["saw_pickup.wav"] = (pickup(), None)
+    made["saw_split.wav"] = (split(), None)                              # new ones come last: all share one row of random numbers
+    made["saw_thud.wav"] = (thud(), None)
     for name, (x, loop_at) in made.items():
         write(name, x, loop_at)
     check(made)

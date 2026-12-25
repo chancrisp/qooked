@@ -1,0 +1,598 @@
+// Bodies cut in two by the chainsaw (saw_cut). The game code says who, and how the blade went (qc/chainsaw.qc); his body, as it showed in the
+// last frame, is sliced along that plane (pkg/model/src/cut.blood) and both parts fall (limbs.blood). From then on the body of the server
+// is not drawn. Pieces, and bodies that died of something else, can be sawn further: that is only seen here. Nothing changes the game.
+namespace cl
+
+/// Colours of svc_particle: whose body and which way the cut faces, then a place in the cut and which way the blade went.
+const CUT_BODY: i32 = 78
+const CUT_PLACE: i32 = 79
+/// Numbers of pieces among DrawEnt.id.
+const LIMB_IDS: u32 = 700000
+/// So long a saw needs to go through a piece, in seconds, and what is too small for it.
+const SAW_THROUGH: f32 = 0.24
+const LIMB_SMALL: f32 = 6.5
+/// The smaller part of somebody has at least this share of him: a head is enough.
+const LEAST_SHARE: f32 = 0.05
+
+@derive(Copy)
+pub struct CutNote { pub org: q.Vec3, pub normal: q.Vec3, pub at: q.Vec3, pub way: q.Vec3, pub whole: bool = false }
+/// The body of an entity that lies there in pieces.
+@derive(Copy)
+pub struct Hidden {
+    pub ent: u64
+    pub model: u32
+    pub org: q.Vec3
+    pub since: f64
+    /// How he lay when he had come to rest, -1 before that; and how he lay last.
+    pub rests: i32 = -1
+    pub last: i32 = 0
+    /// A player who got up again. The game keeps his body as another entity, which may come in sight much later.
+    pub gone: bool = false
+}
+/// Somebody who died of something else.
+@derive(Copy)
+pub struct Corpse { pub ent: u64, pub model: u32, pub since: f64, pub rests: i32 = -1 }
+
+pub struct Limbs {
+    pub notes: Vec<CutNote> = []
+    pub list: Vec<Limb> = []
+    pub hidden: Vec<Hidden> = []
+    pub corpses: Vec<Corpse> = []
+    pub time: f64 = 0.0
+    /// Time that the steps have not covered yet.
+    pub rest: f32 = 0.0
+    pub dice: u32 = 1
+    /// Our own saw is in a piece, and when that was last heard.
+    pub sawing: f64 = -1.0
+    pub heard: f64 = -1.0
+}
+
+/// Takes the particles of a cut. False: these are none, and in a game without our game code none ever is.
+priv fn cut_note(cx: q.Ctx, mut c: Client, org: q.Vec3, dir: q.Vec3, color: i32) -> bool {
+    if (color != CUT_BODY && color != CUT_PLACE) || c.st.saw_model.is_none() { return false }
+    let n: u64 = c.v.limbs.notes.len()
+    if color == CUT_BODY {
+        // Who does not want to see it sees an ordinary death.
+        if !cx.cv.on(.SawCut) { return gore_note(mut c, org, q.Vec3 {}, GORE_DIED) }
+        if n < 16 && !dir.is_zero() { c.v.limbs.notes.push(CutNote { org, normal: dir.unit(), at: org, way: q.Vec3 {} }) }
+    } else if n > 0 && !c.v.limbs.notes[n - 1].whole {
+        c.v.limbs.notes[n - 1].at = org
+        c.v.limbs.notes[n - 1].way = if dir.is_zero() { dir } else { dir.unit() }
+        c.v.limbs.notes[n - 1].whole = true
+    }
+    true
+}
+
+pub fn limbs_clear(mut c: Client) {
+    c.v.limbs = Limbs {}
+    for b in mut c.models.cuts {
+        b.serial = 0
+        b.mesh = model.CutMesh {}
+    }
+}
+
+fn is_hidden(c: Client, ent: u64) -> bool {
+    for h in c.v.limbs.hidden { if h.ent == ent && !h.gone { return true } }
+    false
+}
+
+@overflow(wrap)
+priv fn Limbs.roll(mut l: Limbs) -> f32 {
+    l.dice = l.dice * 1664525 + 1013904223
+    ((l.dice ^ (l.dice >> 15)) & 0xffff).to_f32() / 32767.5 - 1.0
+}
+priv fn Limbs.ball(mut l: Limbs) -> q.Vec3 { q.v3(l.roll(), l.roll(), l.roll()) }
+
+// --- One frame -------------------------------------------------------------------------------------------------------------------------
+
+/// Before the scene is made. `last` is that of the frame before: bodies and saws as one saw them.
+priv fn limbs_step(cx: q.Ctx, mut c: Client, last: q.Scene) {
+    let time: f64 = c.st.time
+    if !cx.cv.on(.SawCut) || time < c.v.limbs.time - 0.5 {
+        if !c.v.limbs.list.is_empty() || !c.v.limbs.hidden.is_empty() { limbs_clear(mut c) }
+        c.v.limbs.notes.clear()
+        c.v.limbs.time = time
+        return
+    }
+    let dt: f32 = std.f64.clamp(time - c.v.limbs.time, 0.0, 0.1).to_f32()
+    c.v.limbs.time = time
+    watch_hidden(mut c)
+    let notes: Vec<CutNote> = std.mem.take(mut c.v.limbs.notes)
+    for n in notes { if !cut_somebody(mut c, last, n) { let _ = gore_note(mut c, n.org, q.Vec3 {}, GORE_DIED) } }
+    if dt <= 0.0 { return }
+    saw_limbs(mut c, last, dt)
+    move_limbs(cx, mut c, dt)
+}
+
+/// Frames of player.mdl in which he is dead: axdeth1 to deathe9 (qc/player.qc).
+const DEAD_FIRST: i32 = 41
+const DEAD_LAST: i32 = 102
+/// No death takes longer, in seconds: who still moves after that is somebody else, or alive again.
+const DYING: f64 = 4.0
+/// So many players who got up again are remembered for their bodies.
+const GONE_KEPT: u64 = 32
+
+/// Does the entity still show the one who died as `model` at `since`?
+priv fn still_dead(c: Client, ent: u64, m: u32, since: f64, mut rests: i32) -> bool {
+    let e: Ent = c.ents[ent]
+    if e.model != .Some(m) { return false }
+    if ent <= c.st.maxclients.to_u64() && (e.frame < DEAD_FIRST || e.frame > DEAD_LAST) { return false }
+    if c.st.time - since < DYING { return true }
+    if rests < 0 { rests = e.frame }
+    e.frame == rests
+}
+
+/// A hidden body stays hidden until the entity is somebody else, or a player who came back to life.
+priv fn watch_hidden(mut c: Client) {
+    let now: f64 = c.st.mtime[0]
+    let players: u64 = c.st.maxclients.to_u64()
+    let left: Vec<Hidden> = []
+    let gone: u64 = 0
+    for i in 0..c.v.limbs.hidden.len() {
+        let h: Hidden = c.v.limbs.hidden[i]
+        if h.ent >= c.ents.len() { continue }
+        let e: Ent = c.ents[h.ent]
+        if !h.gone && e.msgtime == now {
+            if still_dead(c, h.ent, h.model, h.since, mut h.rests) && e.msg_origins[0].sub(h.org).length() <= BODY_FLIES {
+                h.org = e.msg_origins[0]
+                h.last = e.frame
+            } else {
+                if h.ent > players { continue }
+                h.gone = true
+            }
+        }
+        if h.gone { gone += 1 }
+        left.push(h)
+    }
+    if gone > GONE_KEPT {
+        for i in 0..left.len() { if left[i].gone { let _ = left.remove(i) catch { std.NotFound { .. } => break }; break } }
+    }
+    c.v.limbs.hidden = left
+    // The game keeps the bodies of players who come back as other entities (CopyToBodyQueue): the same frame in the same place.
+    for i in 0..c.v.limbs.hidden.len() {
+        let h: Hidden = c.v.limbs.hidden[i]
+        if h.ent > players { continue }
+        for k in players + 1..c.ents.len() {
+            let o: Ent = c.ents[k]
+            if o.msgtime != now || o.model != .Some(h.model) || o.frame != h.last || o.msg_origins[0].sub(h.org).length() > 24.0 || is_hidden(c, k) { continue }
+            c.v.limbs.hidden.push(Hidden { ent: k, model: h.model, org: o.msg_origins[0], since: h.since, last: o.frame })
+        }
+    }
+    let corpses: Vec<Corpse> = std.mem.take(mut c.v.limbs.corpses)
+    for k in corpses {
+        let one: Corpse = k
+        if one.ent >= c.ents.len() || c.ents[one.ent].msgtime == now && !still_dead(c, one.ent, one.model, one.since, mut one.rests) { continue }
+        c.v.limbs.corpses.push(one)
+    }
+}
+
+/// The body of an entity as it was drawn last, or as it is when it was not in sight.
+priv fn seen_body(c: Client, last: q.Scene, b: Body) -> Option<q.DrawEnt> {
+    for d in last.ents { if d.id.to_u64() == b.ent && d.model == b.model && d.cut == 0 { return .Some(d) } }
+    let .Alias { at } = c.models.list[b.model.to_u64()].what else { return .None }
+    if c.models.alias[at].frames.is_empty() { return .None }
+    let f: u64 = std.num.min(std.num.max(b.frame, 0).to_u64(), c.models.alias[at].frames.len() - 1)
+    let pose: u32 = c.models.alias[at].frames[f].firstpose
+    .Some(q.DrawEnt { id: b.ent.to_u32(), model: b.model, org: b.org, angles: q.v3(0.0, b.yaw, 0.0), pose_a: pose, pose_b: pose })
+}
+
+/// The triangles of a body, where it stands in the world.
+priv fn body_mesh(c: Client, d: q.DrawEnt) -> Option<model.CutMesh> {
+    let .Alias { at } = c.models.list[d.model.to_u64()].what else { return .None }
+    let .Some(m) = model.CutMesh.of(c.models.alias[at], d.pose_a, d.pose_b, d.lerp, NORMALS) else { return .None }
+    let a: q.Axes = q.angle_vectors(q.v3(0.0 - d.angles.x, d.angles.y, d.angles.z))
+    let left: q.Vec3 = a.right.neg()
+    for p in mut m.points { p = d.org.ma(p.x * d.scale, a.forward).ma(p.y * d.scale, left).ma(p.z * d.scale, a.up) }
+    for n in mut m.corners { n.normal = a.forward.scale(n.normal.x).ma(n.normal.y, left).ma(n.normal.z, a.up) }
+    .Some(m)
+}
+
+/// Which way the blade came from whoever holds it: away from the nearest saw.
+priv fn away_from_saw(last: q.Scene, at: q.Vec3) -> (q.Vec3, bool) {
+    let best: f32 = 160.0
+    let way: q.Vec3 = q.Vec3 {}
+    let own: bool = false
+    for s in last.saws {
+        let v: q.Vec3 = at.sub(s.root)
+        if v.length() < best {
+            best = v.length()
+            own = s.own
+            v.z = 0.0
+            way = if v.length() > 0.1 { v.unit() } else { q.Vec3 {} }
+        }
+    }
+    (way, own)
+}
+
+/// False: he is no model that can be cut, or nobody knows who it was.
+priv fn cut_somebody(mut c: Client, last: q.Scene, n: CutNote) -> bool {
+    let time: f64 = c.st.time
+    let .Some(b) = find_body(c, n.org, time) else { return false }
+    let .Some(d) = seen_body(c, last, b) else { return false }
+    let .Some(m) = body_mesh(c, d) else { return false }
+    let (all, mid): (f32, q.Vec3) = m.weigh()
+    // The box that the game aims at is wider than most bodies: move the cut towards the middle until both parts are worth it.
+    let dist: f32 = n.at.dot(n.normal)
+    let parts: model.CutSplit = m.split(n.normal, dist, 1)
+    for _ in 0u32..14 {
+        let less: f32 = std.f32.min(parts.above.weigh().0, parts.below.weigh().0)
+        if less > LEAST_SHARE * all && parts.area > 1.0 { break }
+        dist += (mid.dot(n.normal) - dist) * 0.16
+        parts = m.split(n.normal, dist, 1)
+    }
+    if parts.area <= 0.0 || parts.above.tris.is_empty() || parts.below.tris.is_empty() { return false }
+    let (away, own): (q.Vec3, bool) = away_from_saw(last, parts.mid)
+    let back: q.Vec3 = q.angle_vectors(q.v3(0.0, d.angles.y, 0.0)).forward.neg()
+    c.v.limbs.hidden.push(Hidden { ent: b.ent, model: b.model, org: b.org, since: time, last: b.frame })
+    d.id = 0
+    let up: q.Vec3 = q.v3(0.0, 0.0, 1.0)
+    let mid_cut: q.Vec3 = parts.mid
+    let area: f32 = parts.area
+    let made: [u64; 2] = add_parts(mut c, move parts, n.normal, d, b.ent, back, [], d.org)
+    let flat: f32 = std.f32.max(n.normal.z, 0.0)
+    for i in 0u64..2 {
+        if made[i] == NO_LIMB { continue }
+        let some: q.Vec3 = c.v.limbs.ball()
+        let l: Limb = c.v.limbs.list[made[i]].clone()
+        // What is above is carried on with the blade and topples over that way. What is below stands for a moment, then it follows.
+        if i == 0 {
+            l.vel = n.normal.scale(38.0 + 30.0 * (1.0 - flat)).ma(75.0 * flat, n.way).ma(26.0, away).ma(55.0 * flat, up)
+            l.spin = up.cross(n.way).scale(3.4 * flat).add(up.cross(n.normal).scale(1.5 * (1.0 - flat))).add(some.scale(0.7))
+        } else {
+            l.vel = n.normal.scale(-34.0 * (1.0 - flat)).ma(14.0, away)
+            l.spin = up.cross(away).scale(0.55 * flat).add(up.cross(n.normal).scale(-1.3 * (1.0 - flat))).add(some.scale(0.25))
+        }
+        if i == 1 {
+            l.stands = 0.55 + 0.35 * some.x
+            // Unless hardly more than the feet is left.
+            l.legs = l.hi.z - l.lo.z > 0.5 * std.f32.min(l.hi.x - l.lo.x, l.hi.y - l.lo.y)
+        }
+        c.v.limbs.list[made[i]] = l
+    }
+    c.v.gore.out.push(q.Gore { kind: .Slice, org: mid_cut, dir: n.normal, along: if n.way.is_zero() { away } else { n.way }, size: std.f32.sqrt(area) })
+    // The host holds the time for a moment.
+    c.v.gore.torn = true
+    if own {
+        feel(mut c, 1.0, 0.9, 0.24)
+        saw_free(mut c, n.way)
+    }
+    true
+}
+const NO_LIMB: u64 = 0xffff_ffff
+
+/// Puts both halves of a cut into the table. Gives their places in the list. `was`: wounds and pictures of the whole, if that was a piece.
+priv fn add_parts(mut c: Client, move parts: model.CutSplit, normal: q.Vec3, look: q.DrawEnt, ent: u64, back: q.Vec3, was: [Wound], safe: q.Vec3) -> [u64; 2] {
+    let time: f64 = c.st.time
+    // Sections that it had before the cut are still needed.
+    let old: Vec<u32> = []
+    for k in parts.above.corners { if k.flesh >= FLESH_KEPT && !old.contains(k.flesh - FLESH_KEPT) { old.push(k.flesh - FLESH_KEPT) } }
+    for k in parts.below.corners { if k.flesh >= FLESH_KEPT && !old.contains(k.flesh - FLESH_KEPT) { old.push(k.flesh - FLESH_KEPT) } }
+    let flesh: u32 = flesh_slot(c, old)
+    while c.models.flesh.len() <= flesh.to_u64() { c.models.flesh.push(model.Flesh {}) }
+    c.models.cut_serial += 1
+    c.models.flesh[flesh.to_u64()] = model.Flesh { pixels: model.paint_flesh(parts, back, c.models.cut_serial * 977), serial: c.models.cut_serial }
+    let out: [u64; 2] = [NO_LIMB; 2]
+    let (mid, area): (q.Vec3, f32) = (parts.mid, parts.area)
+    for i in 0u64..2 {
+        let m: model.CutMesh = if i == 0 { std.mem.take(mut parts.above) } else { std.mem.take(mut parts.below) }
+        // The number of the section was a stand-in: the table decides.
+        for k in mut m.corners { if k.flesh == 1 { k.flesh = flesh + 1 } else if k.flesh >= FLESH_KEPT { k.flesh -= FLESH_KEPT } }
+        let wounds: Vec<Wound> = [Wound { at: mid, out: if i == 0 { normal.neg() } else { normal }, area, since: time }]
+        for w in was { wounds.push(w) }
+        let at: u64 = add_limb(mut c, move m, look, ent, move wounds, safe)
+        out[i] = at
+        // The oldest made room, and all places moved.
+        if i == 1 && at != NO_LIMB && c.v.limbs.list.len() >= model.CUTS && out[0] != NO_LIMB { out[0] = at - 1 }
+    }
+    out
+}
+/// Sections that a piece had already carry this in their numbers while it is cut again.
+const FLESH_KEPT: u32 = 1000
+
+/// A picture that no piece shows, and that is not among `old`.
+priv fn flesh_slot(c: Client, old: Vec<u32>) -> u32 {
+    for i in 0u32..model.FLESHES.to_u32() {
+        let free: bool = !old.contains(i + 1)
+        for l in c.v.limbs.list { if l.fleshes.contains(i + 1) { free = false; break } }
+        if free { return i }
+    }
+    c.models.cut_serial % model.FLESHES.to_u32()
+}
+
+/// A new piece from a mesh that stands in the world. `safe`: a place near it that is in the open.
+priv fn add_limb(mut c: Client, move m: model.CutMesh, look: q.DrawEnt, ent: u64, move wounds: Vec<Wound>, safe: q.Vec3) -> u64 {
+    if m.tris.is_empty() || m.corners.len() > model.CUT_CORNERS || m.tris.len() > model.CUT_TRIS * 2 { return NO_LIMB }
+    while c.models.cuts.len() < model.CUTS { c.models.cuts.push(model.CutBody {}) }
+    if c.v.limbs.list.len() >= model.CUTS {
+        // The oldest that sleeps goes, else the oldest.
+        let go: u64 = 0
+        for i in 0..c.v.limbs.list.len() { if c.v.limbs.list[i].asleep { go = i; break } }
+        drop_limb(mut c, go)
+    }
+    let slot: u64 = 0
+    while slot + 1 < c.models.cuts.len() && c.models.cuts[slot].serial != 0 { slot += 1 }
+    let (volume, mid): (f32, q.Vec3) = m.weigh()
+    m.move_by(mid.neg())
+    c.models.cut_serial += 1
+    let l: Limb = Limb { slot, serial: c.models.cut_serial, look, ent, pos: mid, volume, born: c.st.time }
+    for w in wounds {
+        let own: Wound = w
+        own.at = w.at.sub(mid)
+        l.wounds.push(own)
+    }
+    for k in m.corners { if k.flesh != 0 && !l.fleshes.contains(k.flesh) { l.fleshes.push(k.flesh) } }
+    l.shape(m)
+    // Somebody who stood at a wall may have his middle in it.
+    for _ in 0u32..10 {
+        if contents_at(c, l.pos) != q.CONTENTS_SOLID { break }
+        l.pos = l.pos.lerp(safe, 0.3)
+    }
+    if contents_at(c, l.pos) == q.CONTENTS_SOLID { l.asleep = true }
+    c.models.cuts[slot].mesh = move m
+    c.models.cuts[slot].serial = l.serial
+    c.v.limbs.list.push(l)
+    c.v.limbs.list.len() - 1
+}
+
+priv fn drop_limb(mut c: Client, at: u64) {
+    let slot: u64 = c.v.limbs.list[at].slot
+    c.models.cuts[slot].serial = 0
+    c.models.cuts[slot].mesh = model.CutMesh {}
+    let left: Vec<Limb> = []
+    let all: Vec<Limb> = std.mem.take(mut c.v.limbs.list)
+    for i in 0..all.len() { if i != at { left.push(all[i].clone()) } }
+    c.v.limbs.list = left
+}
+
+// --- They fall -------------------------------------------------------------------------------------------------------------------------
+
+priv fn move_limbs(cx: q.Ctx, mut c: Client, dt: f32) {
+    if c.v.limbs.list.is_empty() { return }
+    let .Some(world) = c.st.worldmodel else { return }
+    let .Some(b) = c.models.bsp_of(world) else { return }
+    let movers: Vec<Mover> = movers_of(c)
+    let gravity: f32 = cx.cv.f(.SvGravity)
+    c.v.limbs.rest += dt
+    let steps: u32 = 0
+    while c.v.limbs.rest >= LIMB_STEP && steps < LIMB_STEPS {
+        c.v.limbs.rest -= LIMB_STEP
+        steps += 1
+    }
+    if steps == LIMB_STEPS { c.v.limbs.rest = 0.0 }
+    let list: Vec<Limb> = std.mem.take(mut c.v.limbs.list)
+    for l in mut list {
+        // A lift carries what lies on it; a door that closes wakes it.
+        if l.asleep && l.on != 0 {
+            for m in movers {
+                if m.ent != l.on || m.org.same(l.on_org) { continue }
+                l.pos = l.pos.add(m.org.sub(l.on_org))
+                l.on_org = m.org
+            }
+        }
+        let where: i32 = contents_at(c, l.pos)
+        let wet: bool = where <= q.CONTENTS_WATER && where != q.CONTENTS_SKY
+        // From within a wall no line finds the way out: it stays where it is.
+        if where == q.CONTENTS_SOLID {
+            l.asleep = true
+            l.vel = q.Vec3 {}
+            l.spin = q.Vec3 {}
+        }
+        if !l.asleep {
+            let news: LimbNews = LimbNews {}
+            for _ in 0..steps { if !l.asleep { l.step(c.models.bsps[b.to_u64()], movers, LIMB_STEP, gravity, !wet, mut news) } }
+            limb_news(mut c, mut l, news, wet)
+        }
+        stump_pumps(mut c, l, wet)
+    }
+    c.v.limbs.list = move list
+}
+
+/// Blows splash and are heard, a wet side leaves a smear, and where it comes to rest a pool grows.
+priv fn limb_news(mut c: Client, mut l: Limb, n: LimbNews, wet: bool) {
+    let time: f64 = c.st.time
+    let fresh: bool = time - l.born < 9.0 && !wet
+    if n.blow > 110.0 && time > l.thud {
+        l.thud = time + 0.16
+        let k: f32 = std.f32.clamp((n.blow - 60.0) / 340.0, 0.15, 1.0)
+        c.sounds.push(.Start { ent: 0 - 1, channel: 0, name: "weapons/saw_thud.wav", org: n.at, volume: k * std.f32.clamp(l.radius / 18.0, 0.45, 1.0), atten: 1.0 })
+        if fresh { c.v.gore.out.push(q.Gore { kind: .Splat, org: n.at.ma(2.0, n.normal), dir: n.normal.neg(), size: 4.0 + 9.0 * k }) }
+    }
+    if n.slides && fresh { c.v.gore.out.push(q.Gore { kind: .Smear, org: n.slide_at, dir: n.slide_normal, along: n.slide, size: std.f32.clamp(l.radius * 0.22, 1.2, 4.5), id: l.serial }) }
+    if l.asleep && !l.pooled {
+        l.pooled = true
+        if wet || time - l.born > 20.0 || l.wounds.is_empty() { return }
+        // Under the lowest wound.
+        let low: q.Vec3 = l.pos
+        let area: f32 = 0.0
+        for w in l.wounds {
+            area += w.area
+            let p: q.Vec3 = l.place(w.at)
+            if p.z < low.z + 4.0 { low = q.v3(p.x, p.y, l.pos.z) }
+        }
+        if contents_at(c, low) == q.CONTENTS_SOLID { low = l.pos }
+        c.v.gore.out.push(q.Gore { kind: .Pool, org: low, size: std.f32.clamp(9.0 + 1.5 * std.f32.sqrt(area), 11.0, 36.0) })
+    }
+}
+
+/// The heart goes on for some beats.
+priv fn stump_pumps(mut c: Client, l: Limb, wet: bool) {
+    if wet { return }
+    for w in l.wounds {
+        let age: f32 = (c.st.time - w.since).to_f32()
+        if age > STUMP_PUMPS || w.area < 6.0 { continue }
+        let left: f32 = 1.0 - age / STUMP_PUMPS
+        let beat: f32 = std.f64.sin((age * 12.5).to_f64()).to_f32()
+        let k: f32 = left * left * (0.35 + 0.65 * std.f32.max(beat, 0.0)) * std.f32.clamp(std.f32.sqrt(w.area) / 12.0, 0.2, 1.0)
+        let out: q.Vec3 = l.out_of(w.out)
+        c.v.gore.out.push(q.Gore { kind: .Spurt, org: l.place(w.at).ma(0.5, out), dir: out.scale(70.0 + 130.0 * k).add(l.vel.scale(0.7)), along: out, size: k, id: l.serial })
+    }
+}
+
+/// An explosion throws them.
+priv fn blast_limbs(mut c: Client, org: q.Vec3) {
+    let list: Vec<Limb> = std.mem.take(mut c.v.limbs.list)
+    for l in mut list {
+        let v: q.Vec3 = l.pos.sub(org)
+        let near: f32 = 1.0 - (v.length() - 0.5 * l.radius) / 190.0
+        if near <= 0.0 { continue }
+        near = std.f32.min(near, 1.0)
+        l.wake()
+        l.pooled = true
+        l.vel = l.vel.add(v.unit().scale(430.0 * near)).add(q.v3(0.0, 0.0, 190.0 * near))
+        l.spin = l.spin.add(c.v.limbs.ball().scale(9.0 * near))
+    }
+    c.v.limbs.list = move list
+}
+
+// --- The saw again ---------------------------------------------------------------------------------------------------------------------
+
+/// Where the bar is in a box, if it is: the place of the bar that is nearest to the middle.
+priv fn bar_in(s: q.Saw, l: Limb) -> Option<q.Vec3> {
+    let best: Option<q.Vec3> = .None
+    let far: f32 = 1.0e9
+    for k in 1u32..9 {
+        let p: q.Vec3 = s.place(q.SAW_BAR * k.to_f32() / 8.0, 0.0, 0.0)
+        let v: q.Vec3 = l.into(p.sub(l.pos))
+        // The box is larger than what is in it.
+        if v.x < l.lo.x * 0.9 || v.y < l.lo.y * 0.9 || v.z < l.lo.z * 0.9 || v.x > l.hi.x * 0.9 || v.y > l.hi.y * 0.9 || v.z > l.hi.z * 0.9 { continue }
+        if v.length() < far {
+            far = v.length()
+            best = .Some(p)
+        }
+    }
+    best
+}
+
+priv fn saw_limbs(mut c: Client, last: q.Scene, dt: f32) {
+    let time: f64 = c.st.time
+    for s in last.saws {
+        if s.rev < 0.5 { continue }
+        take_corpses(mut c, last, s)
+        let through: u64 = NO_LIMB
+        let where: q.Vec3 = q.Vec3 {}
+        let bites: bool = false
+        for i in 0..c.v.limbs.list.len() {
+            let l: Limb = c.v.limbs.list[i].clone()
+            if l.pos.sub(s.root).length() > l.radius + q.SAW_BAR + 4.0 { continue }
+            let .Some(p) = bar_in(s, l) else { continue }
+            bites = true
+            where = p
+            l.wake()
+            l.sawn += dt
+            l.bit = time
+            // It shakes, and the chain drags it along.
+            let some: q.Vec3 = c.v.limbs.ball()
+            l.vel = l.vel.add(some.scale(420.0 * dt)).ma(-60.0 * dt, s.ahead)
+            l.spin = l.spin.add(some.scale(10.0 * dt))
+            if l.sawn > SAW_THROUGH && l.radius > LIMB_SMALL && through == NO_LIMB { through = i }
+            c.v.limbs.list[i] = l
+        }
+        if !bites { continue }
+        for e in mut c.v.saw.all {
+            if e.now.id != s.id { continue }
+            e.bit = time
+            e.now.stuff = .Flesh
+            e.now.at = where
+            e.now.wall = where
+            e.now.normal = q.v3(0.0, 0.0, 1.0)
+            e.now.blood = std.f32.min(e.now.blood + 0.35 * dt, 1.0)
+        }
+        if s.own { c.v.limbs.sawing = time }
+        if time > c.v.limbs.heard + 0.4 {
+            c.v.limbs.heard = time
+            c.sounds.push(.Start { ent: 0 - 1, channel: 0, name: "weapons/saw_flesh.wav", org: where, volume: SAW_GAIN, atten: 1.0 })
+        }
+        if through != NO_LIMB { cut_limb(mut c, through, s, where) }
+    }
+    for l in mut c.v.limbs.list { if l.bit < time { l.sawn = std.f32.max(l.sawn - 0.6 * dt, 0.0) } }
+}
+
+/// Bodies that lie there become pieces as soon as a saw touches them.
+priv fn take_corpses(mut c: Client, last: q.Scene, s: q.Saw) {
+    let time: f64 = c.st.time
+    let left: Vec<Corpse> = []
+    for i in 0..c.v.limbs.corpses.len() {
+        let k: Corpse = c.v.limbs.corpses[i]
+        if k.ent >= c.ents.len() || is_hidden(c, k.ent) { continue }
+        let e: Ent = c.ents[k.ent]
+        if e.msgtime != c.st.mtime[0] { left.push(k); continue }
+        if e.model != .Some(k.model) { continue }
+        if time - k.since < 0.7 || e.msg_origins[0].sub(s.root).length() > 110.0 { left.push(k); continue }
+        let b: Body = Body { ent: k.ent, model: k.model, org: e.msg_origins[0], yaw: e.msg_angles[0].y, frame: e.frame, born: time, still: time, seen: time }
+        let .Some(d) = seen_body(c, last, b) else { continue }
+        let .Some(m) = body_mesh(c, d) else { continue }
+        let (lo, hi): (q.Vec3, q.Vec3) = m.bounds()
+        let box: Limb = Limb { slot: 0, serial: 0, look: d, ent: 0, pos: lo.add(hi).scale(0.5), lo: lo.sub(hi).scale(0.5), hi: hi.sub(lo).scale(0.5) }
+        if bar_in(s, box).is_none() { left.push(k); continue }
+        d.id = 0
+        let at: u64 = add_limb(mut c, move m, d, k.ent, [], d.org)
+        if at == NO_LIMB { continue }
+        c.v.limbs.list[at].pooled = true
+        c.v.limbs.hidden.push(Hidden { ent: k.ent, model: k.model, org: b.org, since: k.since, rests: k.rests, last: e.frame })
+    }
+    c.v.limbs.corpses = left
+}
+
+/// Through a piece, in the plane of the bar.
+priv fn cut_limb(mut c: Client, at: u64, s: q.Saw, where: q.Vec3) {
+    let l: Limb = c.v.limbs.list[at].clone()
+    let m: model.CutMesh = model.CutMesh {}
+    let from: u64 = l.slot
+    m.near = c.models.cuts[from].mesh.near.clone()
+    m.tris = c.models.cuts[from].mesh.tris.clone()
+    for p in c.models.cuts[from].mesh.points { m.points.push(l.place(p)) }
+    for k in c.models.cuts[from].mesh.corners {
+        let n: model.CutCorner = k
+        n.normal = l.out_of(k.normal)
+        if n.flesh != 0 { n.flesh += FLESH_KEPT }
+        m.corners.push(n)
+    }
+    let normal: q.Vec3 = s.left.unit()
+    if normal.z < 0.0 { normal = normal.neg() }
+    let dist: f32 = where.dot(normal)
+    let parts: model.CutSplit = m.split(normal, dist, 1)
+    for _ in 0u32..6 {
+        if std.f32.min(parts.above.weigh().0, parts.below.weigh().0) > 0.12 * l.volume && parts.area > 0.4 { break }
+        dist += (l.pos.dot(normal) - dist) * 0.35
+        parts = m.split(normal, dist, 1)
+    }
+    if parts.area <= 0.0 || parts.above.tris.is_empty() || parts.below.tris.is_empty() {
+        c.v.limbs.list[at].sawn = 0.0
+        return
+    }
+    let was: Vec<Wound> = []
+    for w in l.wounds { was.push(Wound { at: l.place(w.at), out: l.out_of(w.out), area: w.area, since: w.since }) }
+    let (mid, area): (q.Vec3, f32) = (parts.mid, parts.area)
+    drop_limb(mut c, at)
+    let made: [u64; 2] = add_parts(mut c, move parts, normal, l.look, l.ent, l.turn[0].neg(), was, l.pos)
+    for i in 0u64..2 {
+        if made[i] == NO_LIMB { continue }
+        let way: f32 = if i == 0 { 1.0 } else { -1.0 }
+        let some: q.Vec3 = c.v.limbs.ball()
+        c.v.limbs.list[made[i]].vel = l.vel.ma(62.0 * way, normal).add(q.v3(0.0, 0.0, 34.0)).add(some.scale(14.0))
+        c.v.limbs.list[made[i]].spin = l.spin.add(q.v3(0.0, 0.0, 1.0).cross(normal).scale(2.4 * way)).add(some.scale(1.2))
+        c.v.limbs.list[made[i]].sawn = -0.12
+    }
+    c.v.gore.out.push(q.Gore { kind: .Slice, org: mid, dir: normal, along: s.up.unit().neg(), size: 0.6 * std.f32.sqrt(area) })
+    c.sounds.push(.Start { ent: 0 - 1, channel: 0, name: "weapons/saw_split.wav", org: mid, volume: 0.6 * SAW_GAIN, atten: 1.0 })
+    if s.own { feel(mut c, 0.6, 0.6, 0.14) }
+}
+
+// --- To the renderer -------------------------------------------------------------------------------------------------------------------
+
+priv fn show_limbs(mut c: Client, mut out: q.Scene) {
+    let time: f64 = c.st.time
+    for l in mut c.v.limbs.list {
+        let d: q.DrawEnt = l.look
+        d.id = LIMB_IDS + l.serial % 100000
+        d.org = l.pos
+        d.angles = l.angles()
+        d.scale = 1.0
+        d.effects = 0
+        d.cut = l.slot.to_u32() + 1
+        d.wet = 1.0 - std.f32.clamp(((time - l.born).to_f32() - LIMB_WET) / LIMB_DRIES, 0.0, 1.0)
+        d.jumped = l.fresh
+        l.fresh = false
+        out.ents.push(d)
+    }
+}

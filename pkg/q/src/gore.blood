@@ -9,6 +9,12 @@ pub enum GoreKind {
     Splat
     /// Somebody was torn apart at `org`. `dir` leads away from whoever did it, or is zero.
     Torn
+    /// A saw went through somebody at `org`: `dir` stands on the cut, `along` is the way of the blade.
+    Slice
+    /// Blood comes out of the stump of piece `id` with the speed `dir`; `size` how strongly, 0..1. Said in every frame.
+    Spurt
+    /// Piece `id` slides over the floor or wall that `dir` stands on, with the speed `along`. `size` is half the width.
+    Smear
 }
 
 /// Something that happened since the last frame.
@@ -19,4 +25,6 @@ pub struct Gore {
     pub dir: Vec3 = Vec3 {}
     /// Half the width of the mark in units.
     pub size: f32 = 0.0
+    pub along: Vec3 = Vec3 {}
+    pub id: u32 = 0
 }

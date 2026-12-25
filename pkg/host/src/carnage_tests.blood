@@ -33,7 +33,7 @@ fn count_gore(mut g: Game, frames: u64) -> (u64, u64, u64) {
     let (pools, splats, torn): (u64, u64, u64) = (0, 0, 0)
     for _ in 0..frames {
         let _ = g.frame(1.0 / 72.0)
-        for x in g.scene.gore { match x.kind { .Pool => { pools += 1 }, .Splat => { splats += 1 }, .Torn => { torn += 1 } } }
+        for x in g.scene.gore { match x.kind { .Pool => { pools += 1 }, .Splat => { splats += 1 }, .Torn => { torn += 1 }, _ => {} } }
     }
     (pools, splats, torn)
 }

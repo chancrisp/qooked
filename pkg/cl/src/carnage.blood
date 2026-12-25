@@ -99,7 +99,12 @@ priv fn gore_step(cx: q.Ctx, mut c: Client) {
             // Who is torn apart died in the same moment, and leaves no body.
             c.v.gore.bodies.retain { b => time - b.born > 0.1 || b.org.sub(n.org).length() > 40.0 }
             c.v.gore.out.push(q.Gore { kind: .Torn, org: n.org, dir: if n.dir.is_zero() { n.dir } else { n.dir.unit() } })
-        } else if find_body(c, n.org, time) is .Some(b) { c.v.gore.bodies.push(b) }
+        } else if find_body(c, n.org, time) is .Some(b) {
+            c.v.gore.bodies.push(b)
+            // The oldest makes room.
+            if c.v.limbs.corpses.len() >= 128 { let _ = c.v.limbs.corpses.remove(0) catch { std.NotFound { .. } => return } }
+            c.v.limbs.corpses.push(Corpse { ent: b.ent, model: b.model, since: time })
+        }
     }
     c.v.gore.notes.clear()
     follow_bodies(mut c, time)
@@ -211,6 +216,7 @@ priv fn follow_meat(mut c: Client) {
 
 /// Something exploded at `org`.
 priv fn blast(mut c: Client, org: q.Vec3) {
+    blast_limbs(mut c, org)
     let to: q.Vec3 = c.eye.sub(org)
     let near: f32 = std.f32.clamp(1.0 - to.length() / BLAST_REACH, 0.0, 1.0)
     let k: f32 = near * near

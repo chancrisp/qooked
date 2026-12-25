@@ -61,6 +61,9 @@ pub struct SawState {
     /// What it adds to the view, in degrees.
     pub shake: q.Vec3 = q.Vec3 {}
     pub kick: f32 = 0.0
+    /// Where the player looked in the last frame, and how the saw is turned with his swing, in degrees of roll.
+    pub look: q.Vec3 = q.Vec3 {}
+    pub lean: f32 = 0.0
 }
 
 // --- What the server says --------------------------------------------------------------------------------------------------------------
@@ -215,11 +218,12 @@ priv fn saw_step(cx: q.Ctx, mut c: Client) {
     let started: bool = c.v.saw.all[0].now.rev > 0.05
     // Frame 5 is the second pull at the rope: there it catches.
     let speed: f32 = if !held || (frame >= 1 && frame <= 4) { 0.0 } else if frame >= 7 && frame <= 14 { 1.0 } else if frame == 5 || frame == 6 { 0.95 } else { 0.12 }
-    let bites: bool = held && frame >= 11 && frame <= 14
+    let bites: bool = held && (frame >= 11 && frame <= 14 || time - c.v.limbs.sawing < 0.12)
     if held && !started && speed > 0.5 { c.v.saw.kick = 1.0 }
     run_engine(mut c.v.saw.all[0], time, dt, speed, bites, held)
     if held { c.v.saw.all[0].seen = time }
-    step_pose(mut c, time, dt, frame)
+    lean_saw(mut c, dt, held && frame >= 7 && frame <= 14)
+    step_pose(mut c, time, dt, if bites && frame >= 7 && frame <= 10 { frame + 4 } else { frame })
     shake_view(cx, mut c, time)
 }
 
@@ -299,6 +303,35 @@ priv fn run_engine(mut s: SawEngine, time: f64, dt: f32, speed: f32, bites: bool
     s.now.pop = std.f32.max(s.now.pop - dt / 0.09, 0.0)
 }
 
+/// Whoever swings the saw sideways turns it flat, for a cut goes along the blade (Saw_Swing in qc/chainsaw.qc).
+priv fn lean_saw(mut c: Client, dt: f32, works: bool) {
+    let now: q.Vec3 = c.st.viewangles
+    let to: f32 = 0.0
+    if works && dt > 0.0 {
+        let side: f32 = c.v.saw.look.y - now.y
+        if side > 180.0 { side -= 360.0 } else if side < -180.0 { side += 360.0 }
+        // Degrees in a second; a step aside counts as turning does, for somebody 50 units away.
+        let across: f32 = std.f32.abs(side / dt + 1.15 * c.st.velocity.dot(q.angle_vectors(now).right))
+        let up: f32 = std.f32.abs((c.v.saw.look.x - now.x) / dt)
+        let all: f32 = across + up
+        if all > 40.0 { to = (42.0 * across - 24.0 * up) / all * std.f32.min((all - 40.0) / 90.0, 1.0) }
+    }
+    c.v.saw.look = now
+    c.v.saw.lean = ease(c.v.saw.lean, to, dt, if std.f32.abs(to) > std.f32.abs(c.v.saw.lean) { 0.10 } else { 0.30 })
+}
+
+/// It is through, and nothing holds it any more: it goes on along its way.
+priv fn saw_free(mut c: Client, way: q.Vec3) {
+    let a: q.Axes = q.angle_vectors(c.st.viewangles)
+    let (side, up): (f32, f32) = (way.dot(a.right), way.dot(a.up))
+    c.v.saw.vel.shift.x += 85.0
+    c.v.saw.vel.shift.y -= 60.0 * side
+    c.v.saw.vel.shift.z += 60.0 * up
+    c.v.saw.vel.yaw -= 210.0 * side
+    c.v.saw.vel.pitch += 170.0 * up
+    c.v.saw.vel.roll += 160.0 * side
+}
+
 /// Where the saw wants to be, and the springs that bring it there.
 priv fn step_pose(mut c: Client, time: f64, dt: f32, frame: i32) {
     let s: q.Saw = c.v.saw.all[0].now
@@ -312,6 +345,7 @@ priv fn step_pose(mut c: Client, time: f64, dt: f32, frame: i32) {
         let buck: f32 = std.f64.sin(time * 44.0).to_f32() * (0.7 + 0.5 * hum(time, 3.0, 9))
         to = SawPose { shift: q.v3(3.4 + 0.9 * buck, -0.4 + 0.5 * hum(time, 5.0, 10), 0.7 + 0.35 * buck), yaw: 2.2 + 1.2 * hum(time, 4.0, 11), pitch: -2.0 + 1.5 * buck, roll: -2.0 + 3.0 * hum(time, 6.0, 12) }
     }
+    to.roll += c.v.saw.lean
     let stiff: f32 = if frame >= 1 && frame <= 6 { 30.0 } else { 24.0 }
     spring(mut c.v.saw.pose.shift.x, mut c.v.saw.vel.shift.x, to.shift.x, dt, stiff, 0.75)
     spring(mut c.v.saw.pose.shift.y, mut c.v.saw.vel.shift.y, to.shift.y, dt, stiff, 0.75)

@@ -27,6 +27,7 @@ priv fn new_map(mut c: Client) {
     c.v.last_time = c.st.time
     c.v.cut = true
     c.v.gore = Carnage {}
+    limbs_clear(mut c)
 }
 
 /// R_SetupAliasFrame: the two poses and how far it is from one to the other.
@@ -218,7 +219,7 @@ priv fn scene_ents(cx: q.Ctx, mut c: Client, mut out: q.Scene) {
         c.ents[i].seen = true
         if turned { d.angles.y = spin }
         paint(c, e.colormap, mut d)
-        if !show { continue }
+        if !show || is_hidden(c, i) { continue }
         if !own || chase { out.ents.push(d); continue }
         // In an intermission the camera stands alone.
         if c.st.intermission != 0 { continue }
@@ -328,6 +329,7 @@ pub fn build_scene(mut cx: q.Ctx, mut c: Client, view: q.View, mut out: q.Scene)
     update_looks(mut c)
     saw_step(cx, mut c)
     gore_step(cx, mut c)
+    limbs_step(cx, mut c, out)
 
     if c.st.intermission != 0 { intermission_view(cx, mut c) }
     else if !c.st.paused || !c.v.have_view { player_view(mut cx, mut c) }
@@ -353,6 +355,7 @@ pub fn build_scene(mut cx: q.Ctx, mut c: Client, view: q.View, mut out: q.Scene)
     out.view = camera(cx, mut c, view, contents)
     update_blend(cx, mut c, contents, mut out)
     scene_ents(cx, mut c, mut out)
+    if cx.cv.on(.RDrawentities) { show_limbs(mut c, mut out) }
     scene_gun(cx, mut c, mut out)
     out.gore.clear()
     for g in c.v.gore.out { out.gore.push(g) }

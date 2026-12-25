@@ -127,6 +127,17 @@ game code sends them, and `pkg/cl/src/carnage.blood` turns them into `q.Gore` fo
   second body feeds the pool of the first.
 - Cost on an RTX 5070 Ti at 2400 x 1350, ultra, a picture: 0.0 to 0.2 ms after an ordinary kill, 0.8 to 1.3 ms in a room flooded with all 2,048 marks.
 
+### Bodies in two
+
+Whom the chainsaw kills is announced by two more particles: colour 78 is his place and which way the cut faces, colour 79 a point in the cut and which way the
+blade went (`Saw_Cut` in `qc/chainsaw.qc`). The dead entity stays what it is for the server. Only the client no longer draws it and shows two pieces instead.
+
+- `pkg/model/src/cut.blood` slices the pose that was on screen. Monster models are open at their seams, so corners in one place count as one point; the
+  outlines of the cut close, and are filled with triangles. The weight of both parts together is that of the whole.
+- `flesh.blood` paints the section for its outline: skin, fat, muscle, organs, and bones where limbs are round. `cut.glsl` wets it, and soaks what is beside it.
+- `pkg/cl/src/limbs.blood` lets the pieces fall: up to 18 points of each against the map, doors and lifts, 120 steps a second, asleep when it lies still.
+- `geometry_cuts.blood` keeps 48 of them on the GPU with a ray structure each. Shadows, mirrors and motion blur need no case of their own.
+
 ## Balance
 
 The numbers that decide how everything looks together, and why they are what they are. The yardstick was the original game from the same places:

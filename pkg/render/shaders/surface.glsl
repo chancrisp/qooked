@@ -8,6 +8,7 @@
 #include "rays.glsl"
 #include "water.glsl"
 #include "saw.glsl"
+#include "cut.glsl"
 
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_prev;
@@ -15,6 +16,7 @@ layout(location = 2) in vec3 in_normal;
 layout(location = 3) in vec2 in_uv;
 layout(location = 4) flat in uint in_face;
 layout(location = 5) in vec3 in_local;
+layout(location = 6) in float in_near;
 
 struct Drawn { Surf s; vec3 ng; vec3 shape; uint kind; uint flags; Inst inst; vec3 light; };
 
@@ -84,6 +86,7 @@ Drawn drawn_surface() {
     }
     d.s = material_sample(m, uv, dx, dy, T, B, d.shape);
     if (saw) saw_skin(d.s, i, uv, dx, dy, T, B, d.shape, in_local);
+    if ((i.flags & INST_CUT) != 0) cut_look(d.s, i, in_face, in_near, in_local, d.shape);
     d.s.cavity *= relief_open;
   }
   // Normals that look away from the eye come from smoothed corners and relief: bend them back.

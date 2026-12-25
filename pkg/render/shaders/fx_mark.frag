@@ -98,6 +98,24 @@ void main() {
     float seen = clamp(1.6 / max(px_size * p.size, 1e-3) - 0.4, 0.0, 1.0);
     tilt = ((p.dir - floor_n) * mix(0.95, 0.35, dry) + outward * 0.55 * smoothstep(1.8, 0.1, in_by) * (1.0 - 0.8 * dry) * seen) * cover;
     level = cover;                                 // the surface of what lies below is gone, also that of another pool
+  } else if (p.kind == 53u) {                      // blood that was dragged along: streaks, torn towards the end
+    float dry = p.glow, half_len = length(p.color), wide = uintBitsToFloat(p.a);
+    vec2 u = c * p.size;                           // units: across, along
+    float along = clamp(u.y / half_len * 0.5 + 0.5, 0.0, 1.0);
+    float wob = fx_noise(vec3(0.2, u.y * 0.045, 0.1) + off).r - 0.5;
+    float torn = 0.55 * fx_noise(vec3(0.7, u.y * 0.09, 0.6) + off).g + 0.45 * fx_noise(vec3(sign(u.x) * 0.31, u.y * 0.31, 0.2) + off).b;
+    float x = (u.x + wob * wide * 0.9) / (wide * (0.35 + 1.0 * torn));
+    float ends = max(abs(u.y) - half_len, 0.0) / wide;
+    float d = length(vec2(x, ends * 1.6));
+    // Fine threads that run with the way it went.
+    float thread = 0.6 * fx_noise(vec3(u.x * 0.42, u.y * 0.018, 0.3) + off).r + 0.4 * fx_noise(vec3(u.x * 1.1, u.y * 0.03, 0.8) + off).g;
+    float full = 1.18 - 0.55 * along - 0.45 * d;
+    cover = smoothstep(1.0, 0.72, d) * smoothstep(-0.10, 0.12, full - thread * 0.95);
+    float thick = clamp(full - thread, 0.0, 1.0);
+    cover *= mix(0.62, 0.94, thick);
+    color = mix(vec3(0.27, 0.021, 0.017), vec3(0.16, 0.010, 0.009), thick) * mix(1.0, 0.62, dry);
+    rough = mix(0.42, 0.75, dry);
+    tilt = -i_x * sign(x) * 0.12 * cover * smoothstep(0.5, 0.9, d);
   } else {                                         // blood: a splash with fingers, drops around it, streams on walls
     float dry = p.glow;
     float a = atan(c.y, c.x);

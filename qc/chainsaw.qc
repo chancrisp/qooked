@@ -18,6 +18,8 @@ View model progs/v_saw.mdl, frames (the groups play on the client):
 .float	saw_listen;		// when the noise reaches monsters again
 .float	saw_hush;		// how many times silence is still to be said again
 .float	saw_wound;		// damage a zombie or shambler has collected and not felt yet
+.vector	saw_look;		// where the player looked at the last bite
+.vector	saw_sweep;		// how the saw swings, in degrees of the view: x to the right, y up
 
 #define SAW_OFF			0
 #define SAW_START		1
@@ -63,6 +65,7 @@ void() Saw_Precache =
 	precache_sound ("weapons/saw_down.wav");
 	precache_sound ("weapons/saw_wet.wav");		// the engine under water
 	precache_sound ("weapons/saw_flesh.wav");
+	precache_sound ("weapons/saw_split.wav");
 	precache_sound ("weapons/saw_metal.wav");
 	precache_sound ("weapons/saw_stone.wav");
 	precache_sound ("weapons/saw_wood.wav");	// Qooked's client plays it when the wall is made of wood
@@ -267,6 +270,103 @@ void(string wav, float length) Saw_Grind =
 	sound (self, CHAN_SAW, wav, 1, ATTN_NORM);
 };
 
+/*
+Who dies of the saw is cut in two, along the blade: across when the player turns or steps aside, from top to bottom when he looks up or
+down, at the height where he aims. The dead body stays what it always was, for the server, for saved games and for other engines.
+Qooked's client draws pieces instead of it (pkg/cl/src/cut.blood).
+*/
+vector	saw_cut_normal, saw_cut_place, saw_cut_way;
+
+void() Saw_Swing =
+{
+	local float		side, up;
+
+	side = self.saw_look_y - self.v_angle_y;
+	if (side > 180)
+		side = side - 360;
+	if (side < -180)
+		side = side + 360;
+	up = self.saw_look_x - self.v_angle_x;
+	self.saw_look = self.v_angle;
+
+	// a step aside moves the blade through somebody 50 units away as turning does
+	makevectors (self.v_angle);
+	side = side + (self.velocity * v_right) * 0.115;
+
+	self.saw_sweep_x = self.saw_sweep_x * 0.6 + side;
+	self.saw_sweep_y = self.saw_sweep_y * 0.6 + up;
+	self.saw_sweep_z = 0;
+};
+
+// Between two limits.
+float(float v, float low, float high) Saw_Within =
+{
+	if (v < low)
+		return low;
+	if (v > high)
+		return high;
+	return v;
+};
+
+// Before a bite: how it would cut `victim`, if it kills. Nobody cuts what explodes.
+void(entity victim) Saw_Aim =
+{
+	local float		far, across, up;
+	local vector	place, wide;
+
+	saw_cuts = FALSE;
+	if (!cvar ("saw_cut") || victim.classname == "monster_tarbaby" || !(victim.flags & (FL_MONSTER | FL_CLIENT)))
+		return;
+	saw_cuts = TRUE;
+
+	far = vlen (self.saw_sweep);
+	if (far > 5)
+	{
+		across = self.saw_sweep_x / far;
+		up = self.saw_sweep_y / far;
+	}
+	else
+	{	// held still: at a slant, never the same
+		across = 1;
+		up = 0.3 + random () * 0.7;
+		if (random () < 0.5)
+			up = 0 - up;
+		far = vlen (across * '1 0 0' + up * '0 1 0');
+		across = across / far;
+		up = up / far;
+	}
+
+	makevectors (self.v_angle);
+	saw_cut_way = v_right * across + v_up * up;
+	saw_cut_normal = v_up * across - v_right * up;
+	if (saw_cut_normal_z < 0)
+		saw_cut_normal = saw_cut_normal * -1;
+
+	// where he aims, as far away as the middle of the victim, but never beside it
+	place = victim.origin - self.origin;
+	place_z = 0;
+	place = self.origin + '0 0 16' + v_forward * vlen (place) - victim.origin;
+	wide = victim.maxs - victim.mins;
+	place_x = Saw_Within (place_x, wide_x * -0.3, wide_x * 0.3);
+	place_y = Saw_Within (place_y, wide_y * -0.3, wide_y * 0.3);
+	place_z = Saw_Within (place_z, victim.mins_z + wide_z * 0.25, victim.maxs_z - wide_z * 0.17);
+	saw_cut_place = victim.origin + place;
+};
+
+// From Killed, for self.
+void() Saw_Cut =
+{
+	// No gibs on top of it.
+	if (self.health < -10)
+		self.health = -10;
+	// The blade is through and meets nothing more.
+	self.solid = SOLID_NOT;
+
+	particle (self.origin, saw_cut_normal * 7, CUT_BODY, 60);
+	particle (saw_cut_place, saw_cut_way * 7, CUT_PLACE, 60);
+	sound (self, CHAN_ITEM, "weapons/saw_split.wav", 1, ATTN_NORM);
+};
+
 // A zombie takes 60 points in one blow or none, so the saw keeps count for it.
 void(entity victim, float damage) Saw_Zombie =
 {
@@ -281,7 +381,9 @@ void(entity victim, float damage) Saw_Zombie =
 		return;
 
 	victim.deathtype = "chainsaw";
+	Saw_Aim (victim);
 	T_Damage (victim, self, self, 160);
+	saw_cuts = FALSE;
 };
 
 // A zombie that lies down is not solid. Bend down and finish it.
@@ -436,13 +538,16 @@ float() Saw_Bite =
 	if ((victim.flags & FL_MONSTER) && victim.max_health < 300 && victim.health < 300 && skill < 3 && random () < 0.25)
 		victim.pain_finished = 0;
 
-	// the last bite takes it apart: always the shambler, the others every second time
-	if (victim.health <= damage && !victim.armorvalue)
+	Saw_Aim (victim);
+
+	// where nothing is cut the last bite takes it apart: always the shambler, the others every second time
+	if (!saw_cuts && victim.health <= damage && !victim.armorvalue)
 		if (victim.classname == "monster_shambler" || random () < 0.5)
 			damage = damage + 100;
 
 	victim.deathtype = "chainsaw";
 	T_Damage (victim, self, self, damage);
+	saw_cuts = FALSE;
 	return TRUE;
 };
 
@@ -498,6 +603,7 @@ void() Saw_Loop =
 
 	SuperDamageSound ();
 	Saw_Noise ();
+	Saw_Swing ();
 	biting = Saw_Bite ();
 	if (biting)
 	{
@@ -527,6 +633,8 @@ void() player_saw2	=[	POSE_CUT2,		player_saw1		] {Saw_Loop ();};
 
 void() Saw_Attack =
 {
+	self.saw_look = self.v_angle;
+	self.saw_sweep = '0 0 0';
 	player_saw1 ();
 };
 

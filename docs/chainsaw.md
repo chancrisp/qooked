@@ -14,10 +14,21 @@ You start every game with it. It shares key 1 with the axe: press 1 to take the 
 - Under water it works, with a third less damage, and the blood washes off.
 - It cuts no walls, but it leaves marks in them. Metal throws more and whiter sparks than stone. Wood gives chips.
 
+## It cuts bodies in two
+
+Whoever dies of the saw is cut where the blade went, and both parts fall.
+
+- Swing it sideways, or step aside: across. Look up or down while it bites: from top to bottom. Hold it still: at a slant. The saw leans over with your swing.
+- The cut goes where you aim. Aim high enough and only the head comes off.
+- What lies there can be cut again, piece by piece, also bodies that died of other weapons.
+- Explosions throw pieces, lifts carry them. 48 of them stay; then the oldest go.
+- Spawns still explode, and the last boss is not for the saw. After a saved game is loaded the dead are whole again: pieces are only for the eye, and monsters, damage and speed are as before.
+
 ## Settings
 
 | Setting | Meaning |
 | --- | --- |
+| `saw_cut 0` | Nobody is cut in two: who dies of the saw falls down or bursts. Options, Game, "Cut bodies". |
 | `v_sawshake 1` | How much the view shakes while the saw bites, 0 to 1. At 1 it is half a degree at the most. 0 if it makes you sick. |
 | `r_decals 0` | No cuts, burns or blood on walls. |
 | `r_gore 0` | Cuts, burns and blood go away after 30 seconds. |

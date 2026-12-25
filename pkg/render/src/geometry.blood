@@ -21,6 +21,8 @@ pub struct Geometry {
     /// Numbered like `Models.alias`.
     pub alias: Vec<AliasMesh> = []
     pub jobs: Vec<PoseJob> = []
+    /// Pieces of bodies.
+    pub cuts: GeoCuts = GeoCuts {}
     pub slots: Vec<Slot> = []
     /// Counts the frames that were drawn.
     pub count: u32 = 0
@@ -202,6 +204,7 @@ pub fn Geometry.load_map(mut g: Geometry, mut cx: q.Ctx, mut fr: Frame, models: 
     // Another game folder may have given the numbers of models to others.
     for s in g.slots { if s.blas != 0 { gpu.Vk.blas_free(s.blas) } }
     g.slots.clear()
+    g.cuts.forget()
     let .Some(at) = models.bsp_of(world) else { fail RenderError { why: "the world is no map" } }
     g.need_bsp(mut cx, models, at, mut mats)?
     g.clear = clear_water(models.bsps[at])
@@ -234,6 +237,7 @@ pub fn Geometry.update(mut g: Geometry, mut cx: q.Ctx, mut fr: Frame, models: mo
     g.tops.clear()
     g.now.clear()
     g.jobs.clear()
+    g.cuts.jobs.clear()
     g.dyn_used = 0
     g.count += 1
     g.tracing = fr.rays
@@ -286,7 +290,7 @@ pub fn Geometry.add_ent(mut g: Geometry, mut cx: q.Ctx, fr: Frame, models: model
             g.need_bsp(mut cx, models, bsp, mut mats)?
             g.add_brush(models, e, bsp, sub, sc)
         }
-        .Alias { at } => g.add_model(mut cx, models, e, at, .Thing, sc, mut mats)?
+        .Alias { at } => { if e.cut != 0 { g.add_cut(mut cx, models, e, at, sc, mut mats)? } else { g.add_model(mut cx, models, e, at, .Thing, sc, mut mats)? } }
         _ => {}
     }
 }

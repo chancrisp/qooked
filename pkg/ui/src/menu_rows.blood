@@ -85,6 +85,7 @@ priv fn page_rows(page: Page) -> Vec<Row> {
             choice("Weapon kick", .VGunkick, ["0", "1", "2"], ["off", "classic", "smooth"], "How the view jumps when you shoot.")
             slider("Explosion shake", .VShake, 0.0, 1.0, 0.1, 1, "How much the view shakes near an explosion. 0 is off.")
             switch_row("Kill freeze", .ClKillfreeze, "Playing alone: time stops for a blink when a monster is torn apart.")
+            switch_row("Cut bodies", .SawCut, "The chainsaw cuts in two whom it kills, along the way it swings.")
             choice("Weapon position", .RViewmodelQuake, ["0", "1"], ["low", "as in 1996"], "How high you hold the weapon in the view.")
             choice("Weapon shape", .ClGunFovscale, ["0", "1"], ["stretched", "kept"], "What a field of view wider than 90 degrees does to the weapon.")
             switch_row("Show weapon", .RDrawviewmodel, "The weapon in your hands.")
@@ -115,7 +116,7 @@ priv fn page_rows(page: Page) -> Vec<Row> {
     }
 }
 
-const CARNAGE: [q.Cv; 4] = [q.Cv.RGore, .VShake, .ClKillfreeze, .JoyRumble]
+const CARNAGE: [q.Cv; 5] = [q.Cv.RGore, .VShake, .ClKillfreeze, .JoyRumble, .SawCut]
 
 /// Window sizes to choose from, besides the one that is set.
 const SIZES: [[i32; 2]; 16] = [

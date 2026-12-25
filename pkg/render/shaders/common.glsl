@@ -48,8 +48,8 @@ struct Vert {
   vec3 pos;
   uint normal;   // oct_pack
   vec2 uv;       // 1.0 is one whole texture
-  uint face;     // maps: number in `faces`. Models: 0
-  uint pad;
+  uint face;     // maps: number in `faces`. Models: 0. INST_CUT: the material of a section, or 0
+  uint pad;      // INST_CUT: units to the nearest cut (bits of a float)
 };
 
 // A face of a map (msurface_t with its texinfo_t).
@@ -96,6 +96,7 @@ struct Inst {
 #define INST_JUMPED 4     // no past
 #define INST_NOSHADOW 8   // flames and other things that hold a light: shadow rays pass
 #define INST_FENCE 16     // INST_MODEL with holes in its skin
+#define INST_CUT 128      // INST_MODEL that is a piece of a body (geometry_cuts.blood); 32 and 64: saw_flags.glsl
 #define PART_SOLID 0
 #define PART_FENCE 1
 #define PART_LIQUID 2

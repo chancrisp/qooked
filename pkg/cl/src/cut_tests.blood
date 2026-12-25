@@ -1,0 +1,351 @@
+// Bodies in two, on a client that is told everything by hand.
+namespace cl
+
+/// Somebody with this model stands at the start of lq_e1m2.
+fn cut_rig(name: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let g: Rig = gore_rig(HERE)?
+    let at: q.Vec3 = start_of(g.c)
+    g.c.ents[1].model = .Some(g.c.models.load(mut g.cx, name))
+    place(mut g.c, 1, at)
+    g
+}
+/// The two particles of the game code, and the frame after them.
+fn cut_him(mut g: Rig, normal: q.Vec3, high: f32, way: q.Vec3) {
+    let org: q.Vec3 = g.c.ents[1].origin
+    assert cut_note(g.cx, mut g.c, org, normal.scale(7.0), CUT_BODY)
+    assert cut_note(g.cx, mut g.c, org.add(q.v3(0.0, 0.0, high)), way.scale(7.0), CUT_PLACE)
+    limbs_step(g.cx, mut g.c, q.Scene {})
+}
+/// Lets time pass, and counts what the pieces ask for.
+fn fall(mut g: Rig, seconds: f64) -> (u64, u64) {
+    let (pools, smears): (u64, u64) = (0, 0)
+    let end: f64 = g.c.st.time + seconds
+    let org: q.Vec3 = g.c.ents[1].origin
+    while g.c.st.time < end {
+        g.c.st.time += 0.0125
+        place(mut g.c, 1, org)
+        g.c.v.gore.out.clear()
+        limbs_step(g.cx, mut g.c, q.Scene {})
+        for x in g.c.v.gore.out { match x.kind { .Pool => { pools += 1 }, .Smear => { smears += 1 }, _ => {} } }
+    }
+    (pools, smears)
+}
+
+/// Not a single foot of a piece is in the floor or in a wall.
+fn in_the_open(c: Client, l: Limb) -> bool {
+    for f in l.feet { if contents_at(c, l.place(f).add(q.v3(0.0, 0.0, 1.5))) == q.CONTENTS_SOLID && contents_at(c, l.place(f.scale(0.85))) == q.CONTENTS_SOLID { return false } }
+    contents_at(c, l.pos) != q.CONTENTS_SOLID
+}
+/// A saw that runs, its bar through `at`, held level: the plane of the bar stands upright.
+fn saw_at(at: q.Vec3) -> q.Scene { q.Scene { saws: [q.Saw { id: 9, root: at.add(q.v3(-15.0, 0.0, 0.0)), rev: 1.0 }] } }
+
+test "a cut leaves two parts that weigh as much as he did, and he himself is not drawn any more" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        let whole: f32 = 0.0
+        if find_body(g.c, g.c.ents[1].origin, g.c.st.time) is .Some(b) {
+            if seen_body(g.c, q.Scene {}, b) is .Some(d) { if body_mesh(g.c, d) is .Some(m) { whole = m.weigh().0 } }
+        }
+        assert whole > 1000.0
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        assert g.c.v.limbs.list.len() == 2 && is_hidden(g.c, 1)
+        let both: f32 = g.c.v.limbs.list[0].volume + g.c.v.limbs.list[1].volume
+        assert std.f32.abs(both - whole) < 0.02 * whole
+        // The part from above is above, and both show the section.
+        assert g.c.v.limbs.list[0].pos.z > g.c.v.limbs.list[1].pos.z + 8.0
+        for l in g.c.v.limbs.list { assert l.fleshes.len() == 1 && l.wounds.len() == 1 && g.c.models.cuts[l.slot].serial == l.serial }
+        let slices: u64 = 0
+        for x in g.c.v.gore.out { if x.kind == .Slice { slices += 1 } }
+        assert slices == 1 && g.c.v.gore.torn && g.c.v.gore.bodies.is_empty()
+        let sc: q.Scene = q.Scene {}
+        show_limbs(mut g.c, mut sc)
+        assert sc.ents.len() == 2 && sc.ents[0].cut != 0 && sc.ents[1].cut != 0 && sc.ents[0].cut != sc.ents[1].cut && sc.ents[0].id != sc.ents[1].id
+    }
+}
+
+test "aimed high, the head comes off" {
+    provide { std.sys.Host } {
+        for name in ["progs/soldier.mdl", "progs/ogre.mdl", "progs/zombie.mdl", "progs/player.mdl"] {
+            let g: Rig = cut_rig(name)?
+            cut_him(mut g, q.v3(0.0, 0.0, 1.0), 28.0, q.v3(0.0, 1.0, 0.0))
+            let (a, b): (f32, f32) = (g.c.v.limbs.list[0].volume, g.c.v.limbs.list[1].volume)
+            assert a > 0.045 * (a + b) && a < 0.12 * (a + b)
+        }
+    }
+}
+
+test "without saw_cut, or without a body, it is a death like others" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        let org: q.Vec3 = g.c.ents[1].origin
+        g.cx.cv.set(.SawCut, "0")
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        gore_step(g.cx, mut g.c)
+        assert g.c.v.limbs.list.is_empty() && !is_hidden(g.c, 1) && g.c.v.gore.bodies.len() == 1
+        // Nobody stands where the cut was, and nothing breaks.
+        g.cx.cv.set(.SawCut, "1")
+        assert cut_note(g.cx, mut g.c, org.add(q.v3(0.0, 0.0, 300.0)), q.v3(0.0, 0.0, 7.0), CUT_BODY)
+        limbs_step(g.cx, mut g.c, q.Scene {})
+        assert g.c.v.limbs.list.is_empty()
+        // In a game without our game code these are particles as always.
+        g.c.st.saw_model = .None
+        assert !cut_note(g.cx, mut g.c, org, q.v3(0.0, 0.0, 7.0), CUT_BODY)
+    }
+}
+
+test "both parts come to rest on the floor, nobody is left standing, and a pool grows" {
+    provide { std.sys.Host } {
+        for name in ["progs/soldier.mdl", "progs/ogre.mdl", "progs/shambler.mdl", "progs/dog.mdl", "progs/demon.mdl", "progs/knight.mdl", "progs/zombie.mdl"] {
+            for n in [q.v3(0.0, 0.0, 1.0), q.v3(0.0, 1.0, 0.0), q.v3(0.6, 0.3, 0.74)] {
+                let g: Rig = cut_rig(name)?
+                cut_him(mut g, n.unit(), 6.0, q.v3(0.0, 1.0, 0.0))
+                assert g.c.v.limbs.list.len() == 2
+                let floor: f32 = g.c.v.limbs.list[1].pos.z + g.c.v.limbs.list[1].lo.z
+                let (pools, _): (u64, u64) = fall(mut g, 7.0)
+                assert pools == 2
+                for l in g.c.v.limbs.list {
+                    assert l.asleep && in_the_open(g.c, l)
+                    assert !l.legs || l.turn[2].z < 0.75
+                    assert l.pos.z < floor + l.radius
+                }
+            }
+        }
+    }
+}
+
+test "never more than 48 pieces lie there, and each has a place of its own" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        for i in 0u32..32 {
+            g.c.v.limbs.hidden.clear()
+            cut_him(mut g, q.v3(0.0, 0.0, 1.0), 2.0 + (i % 9).to_f32(), q.v3(0.0, 1.0, 0.0))
+            let _ = fall(mut g, 0.1)
+            assert g.c.v.limbs.list.len() == std.num.min((i.to_u64() + 1) * 2, model.CUTS)
+            let used: Vec<u64> = []
+            for l in g.c.v.limbs.list {
+                assert !used.contains(l.slot) && g.c.models.cuts[l.slot].serial == l.serial
+                used.push(l.slot)
+                for f in l.fleshes { assert f >= 1 && f.to_u64() <= model.FLESHES }
+            }
+        }
+        // Two sections of living pieces never share a picture unless they are of one cut.
+        limbs_clear(mut g.c)
+        assert g.c.v.limbs.list.is_empty() && g.c.v.limbs.hidden.is_empty()
+        for b in g.c.models.cuts { assert b.serial == 0 && b.mesh.tris.is_empty() }
+    }
+}
+
+/// A player who lies dead in frame 60 as entity 1, in a game for four.
+fn dead_player() -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let g: Rig = cut_rig("progs/player.mdl")?
+    g.c.st.maxclients = 4
+    while g.c.ents.len() < 9 { g.c.ents.push(Ent {}) }
+    g.c.ents[1].frame = 60
+    g
+}
+
+test "a player who comes back to life is seen again, near or far, and his old body stays hidden" {
+    provide { std.sys.Host } {
+        for (far, late) in [(300.0f32, false), (30.0, false), (0.0, false), (30.0, true)] {
+            let g: Rig = dead_player()?
+            let lay: q.Vec3 = g.c.ents[1].origin
+            cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+            let _ = fall(mut g, 5.0)
+            assert is_hidden(g.c, 1)
+            // He stands in frame 12, and entity 7 is his body: at once, or in sight only later.
+            g.c.ents[1].frame = 12
+            place(mut g.c, 1, lay.add(q.v3(0.0, far, 0.0)))
+            if late { let _ = fall(mut g, 2.0) }
+            assert !is_hidden(g.c, 7)
+            g.c.ents[7].model = g.c.ents[1].model
+            g.c.ents[7].frame = 60
+            for _ in 0u32..20 {
+                g.c.st.time += 0.0125
+                place(mut g.c, 1, lay.add(q.v3(0.0, far, 0.0)))
+                g.c.ents[7].msgtime = g.c.st.time
+                g.c.ents[7].msg_origins[0] = lay
+                limbs_step(g.cx, mut g.c, q.Scene {})
+            }
+            assert !is_hidden(g.c, 1) && is_hidden(g.c, 7) && g.c.v.limbs.list.len() == 2
+            // The next body that is kept there is another one.
+            g.c.ents[7].frame = 84
+            let _ = fall(mut g, 0.1)
+            g.c.ents[7].msgtime = g.c.st.mtime[0]
+            limbs_step(g.cx, mut g.c, q.Scene {})
+            assert !is_hidden(g.c, 7)
+        }
+    }
+}
+
+test "a player who died of something else and lives again is not cut by a saw that only passes" {
+    provide { std.sys.Host } {
+        let g: Rig = dead_player()?
+        let org: q.Vec3 = g.c.ents[1].origin
+        g.c.v.limbs.corpses.push(Corpse { ent: 1, model: g.c.ents[1].model ?? 0, since: g.c.st.time })
+        let _ = fall(mut g, 1.0)
+        assert g.c.v.limbs.corpses.len() == 1
+        g.c.ents[1].frame = 12
+        for _ in 0u32..60 {
+            g.c.st.time += 0.0125
+            place(mut g.c, 1, org)
+            limbs_step(g.cx, mut g.c, saw_at(org))
+        }
+        assert g.c.v.limbs.list.is_empty() && !is_hidden(g.c, 1) && g.c.v.limbs.corpses.is_empty()
+    }
+}
+
+test "a monster that moves again long after the cut is not the dead one" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        // Death goes through some frames, and none of them shows him.
+        for f in 8i32..18 {
+            g.c.ents[1].frame = f
+            let _ = fall(mut g, 0.1)
+            assert is_hidden(g.c, 1)
+        }
+        let _ = fall(mut g, 4.0)
+        assert is_hidden(g.c, 1)
+        g.c.ents[1].frame = 3
+        let _ = fall(mut g, 0.1)
+        assert !is_hidden(g.c, 1)
+    }
+}
+
+test "a piece in a wall stays there when a saw or an explosion wakes it" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        let _ = fall(mut g, 5.0)
+        let at: q.Vec3 = g.c.v.limbs.list[0].pos.add(q.v3(0.0, 0.0, -30.0))
+        assert contents_at(g.c, at) == q.CONTENTS_SOLID
+        g.c.v.limbs.list[0].pos = at
+        blast_limbs(mut g.c, at.add(q.v3(10.0, 0.0, -10.0)))
+        assert !g.c.v.limbs.list[0].asleep
+        let _ = fall(mut g, 1.0)
+        assert g.c.v.limbs.list[0].asleep && g.c.v.limbs.list[0].pos.same(at)
+    }
+}
+
+test "a section that a piece already shows is not painted over when it is cut again" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/ogre.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        // Its other half had to make room.
+        drop_limb(mut g.c, 0)
+        let shown: u32 = g.c.v.limbs.list[0].fleshes[0]
+        let was: u32 = g.c.models.flesh[(shown - 1).to_u64()].serial
+        cut_limb(mut g.c, 0, saw_at(g.c.v.limbs.list[0].pos).saws[0], g.c.v.limbs.list[0].pos)
+        assert g.c.v.limbs.list.len() == 2
+        assert g.c.models.flesh[(shown - 1).to_u64()].serial == was
+        let old: u64 = 0
+        for l in g.c.v.limbs.list { if l.fleshes.contains(shown) { old += 1 } }
+        assert old >= 1
+    }
+}
+
+test "another who takes the number of a dead one is seen" {
+    provide { std.sys.Host } {
+
+        let h: Rig = cut_rig("progs/soldier.mdl")?
+        cut_him(mut h, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        h.c.ents[1].model = .Some(h.c.models.load(mut h.cx, "progs/dog.mdl"))
+        let _ = fall(mut h, 0.1)
+        assert !is_hidden(h.c, 1)
+    }
+}
+
+test "time that jumps back clears all pieces" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        let _ = fall(mut g, 1.0)
+        g.c.st.time -= 5.0
+        limbs_step(g.cx, mut g.c, q.Scene {})
+        assert g.c.v.limbs.list.is_empty() && !is_hidden(g.c, 1)
+    }
+}
+
+test "a saw goes through a piece that lies there, again and again until it is too small" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/ogre.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        let _ = fall(mut g, 5.0)
+        let whole: f32 = 0.0
+        for l in g.c.v.limbs.list { whole += l.volume }
+        let most: u64 = 2
+        for _ in 0u32..1200 {
+            // It follows the biggest piece.
+            let big: u64 = 0
+            for i in 0..g.c.v.limbs.list.len() { if g.c.v.limbs.list[i].volume > g.c.v.limbs.list[big].volume { big = i } }
+            let sc: q.Scene = saw_at(g.c.v.limbs.list[big].pos)
+            g.c.st.time += 0.0125
+            place(mut g.c, 1, g.c.ents[1].origin)
+            limbs_step(g.cx, mut g.c, sc)
+            most = std.num.max(most, g.c.v.limbs.list.len())
+        }
+        assert most >= 8 && g.c.v.limbs.list.len() <= model.CUTS
+        // Nothing is lost on the way, as long as nothing had to make room.
+        let now: f32 = 0.0
+        for l in g.c.v.limbs.list { now += l.volume }
+        assert most >= model.CUTS || std.f32.abs(now - whole) < 0.05 * whole
+        let _ = fall(mut g, 7.0)
+        for l in g.c.v.limbs.list { assert l.asleep && contents_at(g.c, l.pos) != q.CONTENTS_SOLID }
+    }
+}
+
+test "a saw that idles cuts nothing" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        let _ = fall(mut g, 4.0)
+        let sc: q.Scene = saw_at(g.c.v.limbs.list[0].pos)
+        sc.saws[0].rev = 0.12
+        for _ in 0u32..80 {
+            g.c.st.time += 0.0125
+            limbs_step(g.cx, mut g.c, sc)
+        }
+        assert g.c.v.limbs.list.len() == 2 && g.c.v.limbs.list[0].asleep
+    }
+}
+
+test "who died of something else can be sawn up too" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        let org: q.Vec3 = g.c.ents[1].origin
+        g.c.v.limbs.corpses.push(Corpse { ent: 1, model: g.c.ents[1].model ?? 0, since: g.c.st.time })
+        // Not while he still falls.
+        limbs_step(g.cx, mut g.c, saw_at(org))
+        assert g.c.v.limbs.list.is_empty()
+        g.c.st.time += 1.0
+        for _ in 0u32..6 {
+            g.c.st.time += 0.0125
+            place(mut g.c, 1, org)
+            limbs_step(g.cx, mut g.c, saw_at(org))
+        }
+        assert g.c.v.limbs.list.len() == 1 && is_hidden(g.c, 1)
+        for _ in 0u32..30 {
+            g.c.st.time += 0.0125
+            place(mut g.c, 1, org)
+            // The saw follows it down.
+            limbs_step(g.cx, mut g.c, saw_at(g.c.v.limbs.list[0].pos))
+        }
+        assert g.c.v.limbs.list.len() >= 2
+    }
+}
+
+test "an explosion throws pieces, and far away it does not" {
+    provide { std.sys.Host } {
+        let g: Rig = cut_rig("progs/soldier.mdl")?
+        cut_him(mut g, q.v3(0.0, 0.0, 1.0), 6.0, q.v3(0.0, 1.0, 0.0))
+        let _ = fall(mut g, 5.0)
+        assert g.c.v.limbs.list[0].asleep
+        let at: q.Vec3 = g.c.v.limbs.list[0].pos
+        blast_limbs(mut g.c, at.add(q.v3(500.0, 0.0, 0.0)))
+        assert g.c.v.limbs.list[0].asleep
+        blast_limbs(mut g.c, at.add(q.v3(20.0, 0.0, -10.0)))
+        assert !g.c.v.limbs.list[0].asleep && g.c.v.limbs.list[0].vel.z > 100.0
+        let _ = fall(mut g, 7.0)
+        for l in g.c.v.limbs.list { assert l.asleep && contents_at(g.c, l.pos) != q.CONTENTS_SOLID }
+    }
+}

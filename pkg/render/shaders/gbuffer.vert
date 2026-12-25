@@ -10,6 +10,7 @@ layout(location = 2) out vec3 out_normal;    // in the world, models only
 layout(location = 3) out vec2 out_uv;
 layout(location = 4) flat out uint out_face;
 layout(location = 5) out vec3 out_local;
+layout(location = 6) out float out_near;     // pieces of bodies: units to the nearest cut
 void main() {
   Insts is = F.insts;
   uint flags = is.at[pc.inst].flags;
@@ -27,6 +28,7 @@ void main() {
   out_uv = v.uv;
   out_face = v.face;
   out_local = v.pos;
+  out_near = (flags & INST_CUT) != 0 ? uintBitsToFloat(v.pad) : 1e6;
   gl_Position = F.view_proj * vec4(p, 1.0);
   // The gun lies in the nearest twentieth of the depth range, in front of all walls.
   // The end of a chainsaw's bar goes into what it cuts.

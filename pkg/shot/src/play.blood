@@ -21,6 +21,24 @@ priv fn cues_of(text: str) -> Vec<Cue> {
     out
 }
 
+/// The picture from --at instead of from the player's eyes: he is in it.
+priv fn from_outside(mut sc: q.Scene, o: ShotOptions) {
+    sc.view.org = o.at
+    sc.view.angles = o.angles
+    sc.gun = .None
+    // The glow of quad damage would only hide him.
+    let lights: Vec<q.DynLight> = o.lights.clone()
+    for l in sc.lights { if sc.body is .Some(b) && q.in_body(b.org, l.org) { continue } else { lights.push(l) } }
+    sc.lights = lights
+    if std.mem.take(mut sc.body) is .Some(b) {
+        let him: q.DrawEnt = b
+        him.effects = 0
+        sc.ents.push(him)
+    }
+    if std.mem.take(mut sc.body_saw) is .Some(b) { sc.ents.push(b) }
+    sc.blend = [0.0, 0.0, 0.0, 0.0]
+}
+
 /// Plays `o.map` (or the demo in --demo) and draws the frames in --pics, by default only the last one.
 fn shot_play(o: ShotOptions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gpu.Vk, render.Pod } fails { ShotError, render.RenderError } {
     // `data` is a link to the loose files, and the pak files are in the folder beside them (tools/get-data.sh --dev).
@@ -64,6 +82,7 @@ fn shot_play(o: ShotOptions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, g
         for w in std.mem.take(mut g.wants) { if w is .Load { path } { g.loaded(path, .None) } }
         if g.halted { continue }
         if g.log.len() > 0 && o.speeds { std.sys.Stdio.eprintln(g.log) }
+        if o.has_at { from_outside(mut g.scene, o) }
         let near: bool = false
         for p in pics { if frame <= p && frame + o.warm > p { near = true } }
         if near {

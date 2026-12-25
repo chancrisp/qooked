@@ -1,0 +1,90 @@
+// The chainsaw cuts bodies in two: our own game code, the client and the scene together.
+namespace host
+
+struct Sawn { dead: bool = false, slices: u64 = 0, died: u64 = 0, pieces: u64 = 0, whole: bool = false, solid: bool = true, asleep: bool = false }
+
+/// Saws through somebody of this kind and lets him lie for six seconds.
+fn saw_up(map: str, class: str, setting: str) -> Sawn needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let g: Game = saw_game([map.clone()], [], "skill 1; map $map")?
+    g.cx.cmd.add("god; notarget; impulse 1; $setting\n")
+    let _ = frames(mut g, 90, false)
+    let out: Sawn = Sawn {}
+    for e in alive(g, class) {
+        if !stand_before(mut g, e, if class == "monster_ogre" { 62.0 } else { 44.0 }) { continue }
+        let _ = frames(mut g, 3, false)
+        g.cx.cmd.add("+attack\n")
+        for i in 0u32..720 {
+            if !out.dead { look_at(mut g, e) }
+            let _ = frames(mut g, 1, false)
+            for x in g.scene.gore { match x.kind { .Slice => { out.slices += 1 }, .Torn => { out.died += 1 }, _ => {} } }
+            if !out.dead && g.sv.vm.f(e, progs.E_HEALTH) <= 0.0 {
+                out.dead = true
+                g.cx.cmd.add("-attack\n")
+            }
+            if out.dead && i % 8 == 7 && g.scene.saws[0].load < 0.05 { break }
+        }
+        if !out.dead { continue }
+        let _ = frames(mut g, 430, false)
+        for d in g.scene.ents {
+            if d.cut != 0 { out.pieces += 1 }
+            if d.id == e && d.cut == 0 { out.whole = true }
+        }
+        out.solid = !g.sv.vm.free[e.to_u64()] && g.sv.vm.f(e, progs.E_SOLID) != 0.0
+        out.asleep = true
+        for l in g.cl.v.limbs.list { if !l.asleep { out.asleep = false } }
+        assert g.errors == 0
+        std.sys.Stdio.eprintln("$class: ${out.slices} cuts, ${out.pieces} pieces, whole ${out.whole}, asleep ${out.asleep}")
+        return out
+    }
+    out
+}
+
+test "a grunt who dies of the saw lies there in pieces" {
+    provide { std.sys.Host } {
+        let s: Sawn = saw_up("lq_e1m1", "monster_army", "")?
+        assert s.dead && s.slices >= 1 && s.pieces >= 2 && !s.whole && !s.solid && s.died == 0 && s.asleep
+    }
+}
+test "an ogre who dies of the saw lies there in pieces" {
+    provide { std.sys.Host } {
+        let s: Sawn = saw_up("lq_e1m2", "monster_ogre", "")?
+        assert s.dead && s.slices >= 1 && s.pieces >= 2 && !s.whole && s.asleep
+    }
+}
+test "a zombie is cut like others, and does not get up again" {
+    provide { std.sys.Host } {
+        let s: Sawn = saw_up("lq_e1m3", "monster_zombie", "")?
+        assert s.dead && s.slices >= 1 && s.pieces >= 2 && !s.whole && !s.solid
+    }
+}
+test "with saw_cut 0 nobody is cut" {
+    provide { std.sys.Host } {
+        let s: Sawn = saw_up("lq_e1m1", "monster_army", "saw_cut 0")?
+        assert s.dead && s.slices == 0 && s.pieces == 0
+    }
+}
+
+test "after a saved game is loaded the dead are whole again, and nothing breaks" {
+    provide { std.sys.Host } {
+        let g: Game = saw_game(["lq_e1m1"], [], "skill 1; map lq_e1m1")?
+        g.cx.cmd.add("god; notarget; impulse 1\n")
+        let _ = frames(mut g, 90, false)
+        for e in alive(g, "monster_army") {
+            if !stand_before(mut g, e, 44.0) { continue }
+            let _ = frames(mut g, 3, false)
+            if saw_on(mut g, e, 720).is_none() { continue }
+            assert g.cl.v.limbs.list.len() >= 2
+            let saved: Map<str, Vec<u8>> = Map.new()
+            g.cx.cmd.add("save cut\n")
+            for _ in 0..3 { let _ = g.frame(1.0 / 72.0); answer(mut g, mut saved) }
+            assert saved.len() == 1
+            g.cx.cmd.add("load cut\n")
+            for _ in 0..160 { let _ = g.frame(1.0 / 72.0); answer(mut g, mut saved) }
+            assert g.sv.vm.f(e, progs.E_HEALTH) <= 0.0
+            assert g.cl.v.limbs.list.is_empty() && g.cl.v.limbs.hidden.is_empty() && g.errors == 0
+            for d in g.scene.ents { assert d.cut == 0 }
+            return
+        }
+        assert false
+    }
+}

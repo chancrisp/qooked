@@ -10,7 +10,8 @@ What changed, for people who play Qooked and for those who build on it. The form
 - Explosions shake the view, the more the nearer they are. Your aim stays where it is. Options, Game, "Explosion shake".
 - Gamepads rumble with your shots, hits you take, explosions near you and the chainsaw. Options, Mouse, "Rumble".
 - Playing alone, time stands still for a twentieth of a second when a monster is torn apart. Options, Game, "Kill freeze".
-- "Classic look" turns all four off. Monsters, weapons and damage are as they were.
+- The chainsaw cuts in two whom it kills, along the way you swing it: across, from top to bottom, or only the head. Both parts fall, slide and bleed, and can be cut again, as can bodies that died of other weapons. Options, Game, "Cut bodies".
+- "Classic look" turns all five off. Monsters, weapons and damage are as they were.
 
 ## [0.2.0] - 2026-12-24
 

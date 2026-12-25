@@ -105,6 +105,7 @@ pub enum Cv {
     VIrollLevel
     VIpitchLevel
     VSawshake
+    SawCut
     VShake
     ClKillfreeze
     VCentermove
@@ -333,6 +334,7 @@ pub fn cvar_defs() -> Vec<CvarDef> {
         cvar_def(.VIrollLevel, "v_iroll_level", "0.1", false, false)
         cvar_def(.VIpitchLevel, "v_ipitch_level", "0.3", false, false)
         cvar_def(.VSawshake, "v_sawshake", "1", true, false)
+        cvar_def(.SawCut, "saw_cut", "1", true, false)
         cvar_def(.VShake, "v_shake", "1", true, false)
         cvar_def(.ClKillfreeze, "cl_killfreeze", "1", true, false)
         cvar_def(.VCentermove, "v_centermove", "0.15", false, false)
